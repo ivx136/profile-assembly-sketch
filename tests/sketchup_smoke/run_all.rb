@@ -1,0 +1,173 @@
+# frozen_string_literal: true
+
+# SketchUp Desktop live smoke regression suite for Profile Assembly (Milestone 1).
+# Run inside SketchUp Ruby Console or via SketchUp MCP `eval_ruby`:
+#   load 'D:/atan/profile-assembly/profile-assembly/tests/sketchup_smoke/run_all.rb'
+
+require 'json'
+
+module DevName
+  module ProfileAssembly
+    module SmokeTests
+      ROOT_SRC = File.expand_path('../../src/dev_profile_assembly', __dir__)
+
+      module_function
+
+      def reload_plugin!
+        [
+          'core/schema/profile_spec.rb',
+          'core/schema/attribute_store.rb',
+          'core/geometry/path_extractor.rb',
+          'core/geometry/miter_sweep.rb',
+          'main.rb'
+        ].each do |rel|
+          load File.join(ROOT_SRC, rel)
+        end
+      end
+
+      def run_all(model = Sketchup.active_model)
+        reload_plugin!
+        initial_entities = model.entities.size
+        initial_defs = model.definitions.size
+
+        results = {
+          path_extractor: test_path_extractor(model, initial_entities, initial_defs),
+          miter_sweep: test_miter_sweep(model, initial_entities, initial_defs)
+        }
+        results[:all_passed] = results.values.all? { |section| section[:passed] }
+        results
+      end
+
+      def verify_undo!(model, group, initial_entities, initial_defs, label)
+        Sketchup.undo
+        after_entities = model.entities.size
+        after_defs = model.definitions.size
+        clean = !group.valid? && after_entities == initial_entities && after_defs == initial_defs
+        raise "#{label}: 1x Sketchup.undo left orphan entities/definitions" unless clean
+
+        { undo_clean: true, entities: after_entities, definitions: after_defs }
+      end
+
+      def test_path_extractor(model, initial_entities, initial_defs)
+        extractor = DevName::ProfileAssembly::Core::Geometry::PathExtractor
+        path_error = DevName::ProfileAssembly::Core::Geometry::PathError
+
+        group = nil
+        model.start_operation('Profile Assembly: Smoke Test PathExtractor', true)
+        begin
+          group = model.active_entities.add_group
+          p0 = Geom::Point3d.new(0, 0, 0)
+          p1 = Geom::Point3d.new(1000.mm, 0, 0)
+          p2 = Geom::Point3d.new(2000.mm, 0, 800.mm)
+          p3 = Geom::Point3d.new(2000.mm, 1000.mm, 800.mm)
+          group.entities.add_edges(p0, p1, p2, p3)
+          open_path = extractor.extract(group.entities.grep(Sketchup::Edge))
+          raise 'Open 3D path mismatch' unless !open_path.closed && open_path.segment_count == 3 && open_path.points.size == 4
+
+          group.entities.add_edges(p1, Geom::Point3d.new(1000.mm, 500.mm, 0))
+          raised = false
+          begin
+            extractor.extract(group.entities.grep(Sketchup::Edge))
+          rescue path_error
+            raised = true
+          end
+          raise 'Branching path did not raise PathError' unless raised
+
+          model.commit_operation
+        rescue StandardError
+          model.abort_operation
+          raise
+        end
+
+        undo = verify_undo!(model, group, initial_entities, initial_defs, 'PathExtractor')
+        { passed: true, undo: undo }
+      end
+
+      def test_miter_sweep(model, initial_entities, initial_defs)
+        spec_cls = DevName::ProfileAssembly::Core::Schema::ProfileSpec
+        store = DevName::ProfileAssembly::Core::Schema::AttributeStore
+        path_cls = DevName::ProfileAssembly::Core::Geometry::PathData
+        sweep = DevName::ProfileAssembly::Core::Geometry::MiterSweep
+
+        cases = {}
+
+        # 1. Flat straight path
+        p1 = path_cls.new(points: [Geom::Point3d.new(0, 0, 0), Geom::Point3d.new(2000.mm, 0, 0)], closed: false, segment_count: 1)
+        s1 = spec_cls.new(profile_name: 'Rect Straight', preset: 'rect', width_mm: 100, height_mm: 200, cap_ends: true)
+        r1 = sweep.build(model, p1, s1)
+        g1 = r1[:group]
+        b1 = g1.bounds
+        dims1 = [(b1.max.x - b1.min.x).to_mm.round(3), (b1.max.y - b1.min.y).to_mm.round(3), (b1.max.z - b1.min.z).to_mm.round(3)]
+        exp1 = 2000.mm.to_f * 100.mm.to_f * 200.mm.to_f
+        raise 'Case 1 straight failed' unless g1.manifold? && (dims1[0] - 2000.0).abs < 0.1 && (dims1[1] - 100.0).abs < 0.1 && (dims1[2] - 200.0).abs < 0.1 && ((g1.volume - exp1).abs / exp1) < 0.005 && store.load(g1)
+
+        cases[:straight] = verify_undo!(model, g1, initial_entities, initial_defs, 'Case 1')
+
+        # 2. 90-degree L-path
+        p2 = path_cls.new(points: [Geom::Point3d.new(0, 0, 0), Geom::Point3d.new(2000.mm, 0, 0), Geom::Point3d.new(2000.mm, 1500.mm, 0)], closed: false, segment_count: 2)
+        s2 = spec_cls.new(profile_name: 'Rect L90', preset: 'rect', width_mm: 100, height_mm: 200, cap_ends: true)
+        r2 = sweep.build(model, p2, s2)
+        g2 = r2[:group]
+        raise 'Case 2 L90 failed' unless g2.manifold? && r2[:face_count] == 10 && g2.volume.positive?
+
+        cases[:l90] = verify_undo!(model, g2, initial_entities, initial_defs, 'Case 2')
+
+        # 3. 3D rising ramp + turn
+        p3 = path_cls.new(
+          points: [
+            Geom::Point3d.new(0, 0, 0),
+            Geom::Point3d.new(1000.mm, 0, 0),
+            Geom::Point3d.new(2000.mm, 0, 800.mm),
+            Geom::Point3d.new(2000.mm, 1000.mm, 800.mm)
+          ],
+          closed: false,
+          segment_count: 3
+        )
+        s3 = spec_cls.new(profile_name: 'L-Angle 3D', preset: 'l_angle', width_mm: 100, height_mm: 100, thickness_mm: 10, cap_ends: true)
+        r3 = sweep.build(model, p3, s3)
+        g3 = r3[:group]
+        end_cap = g3.entities.grep(Sketchup::Face).find { |f| f.bounds.min.y > 999.mm }
+        raise 'Case 3 3D ramp failed' unless g3.manifold? && g3.volume.positive? && end_cap && end_cap.normal.samedirection?(Y_AXIS)
+
+        cases[:ramp_3d] = verify_undo!(model, g3, initial_entities, initial_defs, 'Case 3')
+
+        # 4. Pure vertical path parallel to Z_AXIS
+        p4 = path_cls.new(points: [Geom::Point3d.new(0, 0, 0), Geom::Point3d.new(0, 0, 2500.mm)], closed: false, segment_count: 1)
+        r4 = sweep.build(model, p4, s1)
+        g4 = r4[:group]
+        b4 = g4.bounds
+        z_mm = (b4.max.z - b4.min.z).to_mm.round(3)
+        exp4 = 2500.mm.to_f * 100.mm.to_f * 200.mm.to_f
+        raise 'Case 4 vertical Z failed' unless g4.manifold? && (z_mm - 2500.0).abs < 0.1 && ((g4.volume - exp4).abs / exp4) < 0.005
+
+        cases[:vertical_z] = verify_undo!(model, g4, initial_entities, initial_defs, 'Case 4')
+
+        # 5. Closed rectangular loop
+        p5 = path_cls.new(
+          points: [
+            Geom::Point3d.new(0, 0, 0),
+            Geom::Point3d.new(2000.mm, 0, 0),
+            Geom::Point3d.new(2000.mm, 1500.mm, 0),
+            Geom::Point3d.new(0, 1500.mm, 0)
+          ],
+          closed: true,
+          segment_count: 4
+        )
+        s5 = spec_cls.new(profile_name: 'C-Channel Loop', preset: 'c_channel', width_mm: 100, height_mm: 50, thickness_mm: 10, cap_ends: true)
+        r5 = sweep.build(model, p5, s5)
+        g5 = r5[:group]
+        loaded5 = store.load(g5)
+        raise 'Case 5 closed loop failed' unless g5.manifold? && r5[:closed] == true && r5[:face_count] == 32 && g5.volume.positive? && loaded5 && loaded5[:closed] == true
+
+        cases[:closed_loop] = verify_undo!(model, g5, initial_entities, initial_defs, 'Case 5')
+
+        { passed: true, cases: cases }
+      end
+    end
+  end
+end
+
+if __FILE__ == $PROGRAM_NAME || defined?(Sketchup)
+  result = DevName::ProfileAssembly::SmokeTests.run_all
+  puts JSON.pretty_generate(result)
+end
