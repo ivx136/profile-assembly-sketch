@@ -5,6 +5,7 @@
 #   load 'D:/atan/profile-assembly/profile-assembly/tests/sketchup_smoke/run_all.rb'
 
 require 'json'
+require 'rexml/document'
 
 module DevName
   module ProfileAssembly
@@ -22,6 +23,7 @@ module DevName
           'core/geometry/path_extractor.rb',
           'core/geometry/miter_sweep.rb',
           'core/builder.rb',
+          'ui/dialog_controller.rb',
           'main.rb'
         ].each do |rel|
           load File.join(ROOT_SRC, rel)
@@ -36,7 +38,8 @@ module DevName
         results = {
           path_extractor: test_path_extractor(model, initial_entities, initial_defs),
           miter_sweep: test_miter_sweep(model, initial_entities, initial_defs),
-          builder: test_builder(model, initial_entities, initial_defs)
+          builder: test_builder(model, initial_entities, initial_defs),
+          dialog_controller: test_dialog_controller(model, initial_entities, initial_defs)
         }
         results[:all_passed] = results.values.all? { |section| section[:passed] }
         results
@@ -222,6 +225,86 @@ module DevName
         after_entities = model.entities.size
         after_defs = model.definitions.size
         raise 'Builder cleanup undo failed' unless after_entities == initial_entities && after_defs == initial_defs && path_edges.none?(&:valid?)
+
+        { passed: true, undo_clean: true, entities: after_entities, definitions: after_defs }
+      end
+
+      def test_dialog_controller(model, initial_entities, initial_defs)
+        dc = DevName::ProfileAssembly::UI::DialogController
+        store = DevName::ProfileAssembly::Core::Schema::AttributeStore
+
+        icons_dir = File.join(ROOT_SRC, 'assets', 'icons')
+        svg_path = File.join(icons_dir, 'profile_assembly.svg')
+        pdf_path = File.join(icons_dir, 'profile_assembly.pdf')
+        raise 'Missing SVG or PDF icon' unless File.exist?(svg_path) && File.exist?(pdf_path)
+
+        REXML::Document.new(File.read(svg_path, encoding: 'UTF-8'))
+        pdf_bytes = File.binread(pdf_path)
+        pdf_ok = pdf_bytes.start_with?("%PDF-1.4\n") && pdf_bytes.include?('xref') &&
+                 pdf_bytes.end_with?("%%EOF\n") && !pdf_bytes.include?("\r\n")
+        raise 'Invalid or CRLF-corrupted PDF icon' unless pdf_ok
+
+        dc.close
+        d1 = dc.show
+        d2 = dc.show
+        raise 'DialogController singleton failed' unless d1.equal?(d2) && dc.visible?
+
+        dc.close
+        raise 'DialogController close failed' if dc.visible?
+
+        d3 = dc.show
+        raise 'DialogController reopen failed' unless !d3.equal?(d1) && dc.visible?
+
+        dc.close
+
+        model.start_operation('Profile Assembly: Smoke Dialog Path', true)
+        edges = model.active_entities.add_edges(
+          Geom::Point3d.new(0, 0, 0),
+          Geom::Point3d.new(1200.mm, 0, 0),
+          Geom::Point3d.new(1200.mm, 900.mm, 0)
+        )
+        model.commit_operation
+        model.selection.clear
+        model.selection.add(edges)
+
+        sum = dc.selection_summary(model)
+        raise 'Dialog selection_summary failed' unless sum[:valid] && sum[:segment_count] == 2
+
+        valid_json = JSON.generate({
+          preset: 'rect',
+          profile_name: '<b>Dialog Smoke</b>',
+          width_mm: 100,
+          height_mm: 200,
+          anchor: 'bottom_center',
+          cap_ends: true
+        })
+        dc.send(:handle_build_profile, valid_json)
+        built = model.active_entities.grep(Sketchup::Group).find { |g| g.name == 'Profile Assembly: <b>Dialog Smoke</b>' }
+        raise 'Dialog build_profile failed' unless built && built.valid? && built.manifold? && store.load(built)
+
+        Sketchup.undo
+        raise 'Dialog build 1x undo failed' unless !built.valid? && edges.all?(&:valid?)
+
+        before_bad = model.entities.size
+        [
+          JSON.generate({ preset: 'custom', points_mm: nil }),
+          '{bad',
+          '[1,2]',
+          nil,
+          '{"width":50}'
+        ].each { |bad| dc.send(:handle_build_profile, bad) }
+        raise 'Dialog invalid payload altered model' unless model.entities.size == before_bad
+
+        dc.instance_variable_set(:@building, true)
+        guard_active = dc.instance_variable_get(:@building) == true
+        dc.instance_variable_set(:@building, false)
+        raise 'Dialog double-submit guard failed' unless guard_active
+
+        model.selection.clear
+        Sketchup.undo
+        after_entities = model.entities.size
+        after_defs = model.definitions.size
+        raise 'Dialog cleanup undo failed' unless after_entities == initial_entities && after_defs == initial_defs
 
         { passed: true, undo_clean: true, entities: after_entities, definitions: after_defs }
       end

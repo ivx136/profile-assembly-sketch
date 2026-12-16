@@ -15,3 +15,7 @@
 ## 4. `Core::Builder` Sebagai Fasad Tanpa Transaksi Ganda & Wiring `main.rb`
 - **Keputusan**: `Core::Builder` hanya memvalidasi argumen, mengekstrak `PathData` via `PathExtractor`, dan mendelegasikan transaksi undo tunggal ke `MiterSweep.build`; sementara `main.rb` memuat modul via `Sketchup.require` tanpa `.rb`, mengecek `.rb`/`.rbe` untuk `dialog_controller` agar aman sebelum UI hadir, serta menggunakan `::UI` dan satu `::UI::Command` bersama untuk menu dan toolbar.
 - **Alasan**: Menghindari transaksi `start_operation` bersarang yang merusak 1x `Sketchup.undo`, menjaga kompatibilitas `.rbe`, dan mencegah konflik konstanta dengan `DevName::ProfileAssembly::UI`.
+
+## 5. `UI::DialogController` Singleton, Preview SVG DOM & Ikon PDF Biner
+- **Keputusan**: `UI::DialogController` mengelola satu instance `::UI::HtmlDialog` dengan guard `@ready`/`@building` dan allowlist `ALLOWED_HANDLERS`; `dialog.html` bekerja 100% offline dengan DOM SVG Y-down dan `textContent`; ikon `profile_assembly.pdf` dilindungi dengan `.gitattributes` (`*.pdf binary`).
+- **Alasan**: Mencegah callback hilang setelah jendela ditutup, mencegah double-submit atau XSS di DOM, serta menjaga offset `xref` PDF macOS agar tidak rusak oleh konversi CRLF Git di Windows.

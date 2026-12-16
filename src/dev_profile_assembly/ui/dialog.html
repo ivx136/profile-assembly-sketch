@@ -1,0 +1,762 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Profile Assembly — Single Profile Builder</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --bg: #f4f6f9;
+      --card: #ffffff;
+      --border: #d5dce4;
+      --text: #1c2430;
+      --muted: #5a6778;
+      --accent: #1d5fd6;
+      --accent-hover: #174eb3;
+      --ok-bg: #e7f6ec;
+      --ok-text: #146c35;
+      --err-bg: #fdecec;
+      --err-text: #a61d24;
+      --warn-bg: #fff6e5;
+      --warn-text: #8a5300;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      padding: 12px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 13px;
+      color: var(--text);
+      background: var(--bg);
+    }
+
+    .stack {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 10px 12px;
+    }
+
+    .card-title {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+      margin: 0 0 8px 0;
+    }
+
+    .status-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .badge {
+      flex: 1;
+      padding: 6px 8px;
+      border-radius: 4px;
+      font-size: 12px;
+      line-height: 1.35;
+      background: var(--warn-bg);
+      color: var(--warn-text);
+      word-break: break-word;
+    }
+
+    .badge.ok {
+      background: var(--ok-bg);
+      color: var(--ok-text);
+    }
+
+    .badge.err {
+      background: var(--err-bg);
+      color: var(--err-text);
+    }
+
+    .preview-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    svg#previewSvg {
+      width: 100%;
+      height: 190px;
+      background: #fafbfd;
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      display: block;
+    }
+
+    .preview-meta {
+      display: flex;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--muted);
+    }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+
+    .grid-3 {
+      display: grid;
+      grid-template-columns: 1fr 1fr 1fr;
+      gap: 8px;
+    }
+
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .field.full {
+      grid-column: 1 / -1;
+    }
+
+    label {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--muted);
+    }
+
+    input[type="text"],
+    input[type="number"],
+    select,
+    textarea {
+      width: 100%;
+      padding: 5px 7px;
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      font-size: 12px;
+      color: var(--text);
+      background: #ffffff;
+    }
+
+    input:disabled {
+      background: #eef2f6;
+      color: #8895a5;
+    }
+
+    textarea {
+      font-family: Consolas, Menlo, monospace;
+      resize: vertical;
+      min-height: 54px;
+    }
+
+    .checks {
+      display: flex;
+      gap: 16px;
+      padding-top: 4px;
+    }
+
+    .check-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--text);
+      cursor: pointer;
+    }
+
+    button {
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 6px 10px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      background: #ffffff;
+      color: var(--text);
+    }
+
+    button:hover:not(:disabled) {
+      background: #eef2f6;
+    }
+
+    button.primary {
+      width: 100%;
+      padding: 9px 12px;
+      font-size: 13px;
+      border-color: var(--accent);
+      background: var(--accent);
+      color: #ffffff;
+    }
+
+    button.primary:hover:not(:disabled) {
+      background: var(--accent-hover);
+    }
+
+    button:disabled {
+      opacity: 0.6;
+      cursor: not-allowed;
+    }
+
+    .hidden {
+      display: none;
+    }
+  </style>
+</head>
+<body>
+  <div class="stack">
+    <div class="card">
+      <div class="card-title">Path Selection</div>
+      <div class="status-row">
+        <div id="selectionStatus" class="badge">Checking selection...</div>
+        <button id="refreshBtn" type="button">Refresh</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">2D Cross-Section Preview (Z-Up Local Frame)</div>
+      <div class="preview-wrap">
+        <svg id="previewSvg" viewBox="0 0 360 190" aria-label="2D Profile Preview"></svg>
+        <div class="preview-meta">
+          <span id="previewDims">100 x 200 mm</span>
+          <span id="previewOriginHint">+ Path Origin (0,0)  •  o Anchor</span>
+        </div>
+      </div>
+    </div>
+
+    <form id="profileForm" class="card stack">
+      <div class="card-title">Profile Parameters</div>
+
+      <div class="grid-2">
+        <div class="field">
+          <label for="preset">Preset</label>
+          <select id="preset" name="preset">
+            <option value="rect">Rect</option>
+            <option value="l_angle">L-Angle</option>
+            <option value="c_channel">C-Channel</option>
+            <option value="baseboard">Baseboard</option>
+            <option value="custom">Custom Points</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="profile_name">Profile Name (Optional)</label>
+          <input id="profile_name" name="profile_name" type="text" placeholder="Rect 100x200">
+        </div>
+      </div>
+
+      <div class="grid-3">
+        <div class="field">
+          <label for="width_mm">Width (mm)</label>
+          <input id="width_mm" name="width_mm" type="number" step="any" min="0.1" value="100">
+        </div>
+        <div class="field">
+          <label for="height_mm">Height (mm)</label>
+          <input id="height_mm" name="height_mm" type="number" step="any" min="0.1" value="200">
+        </div>
+        <div class="field">
+          <label for="thickness_mm">Thickness (mm)</label>
+          <input id="thickness_mm" name="thickness_mm" type="number" step="any" min="0.1" value="10">
+        </div>
+      </div>
+
+      <div id="customPointsField" class="field full hidden">
+        <label for="points_mm">Custom Points JSON [[x_mm, y_mm], ...]</label>
+        <textarea id="points_mm" name="points_mm">[[0,0],[120,0],[120,30],[40,30],[40,120],[0,120]]</textarea>
+      </div>
+
+      <div class="grid-2">
+        <div class="field">
+          <label for="anchor">Anchor</label>
+          <select id="anchor" name="anchor">
+            <option value="bottom_center">bottom_center</option>
+            <option value="bottom_left">bottom_left</option>
+            <option value="bottom_right">bottom_right</option>
+            <option value="center">center</option>
+            <option value="top_center">top_center</option>
+            <option value="top_left">top_left</option>
+            <option value="top_right">top_right</option>
+            <option value="origin">origin</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="rotation_deg">Rotation (deg)</label>
+          <input id="rotation_deg" name="rotation_deg" type="number" step="any" value="0">
+        </div>
+      </div>
+
+      <div class="grid-3">
+        <div class="field">
+          <label for="offset_x_mm">Offset X (mm)</label>
+          <input id="offset_x_mm" name="offset_x_mm" type="number" step="any" value="0">
+        </div>
+        <div class="field">
+          <label for="offset_y_mm">Offset Y (mm)</label>
+          <input id="offset_y_mm" name="offset_y_mm" type="number" step="any" value="0">
+        </div>
+        <div class="field">
+          <label for="soften_angle_deg">Soften (deg)</label>
+          <input id="soften_angle_deg" name="soften_angle_deg" type="number" step="any" min="0" value="20">
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="field">
+          <label for="material_name">Material (Optional)</label>
+          <input id="material_name" name="material_name" type="text" placeholder="Exact model material">
+        </div>
+        <div class="field">
+          <label for="tag_name">Tag / Layer (Optional)</label>
+          <input id="tag_name" name="tag_name" type="text" placeholder="e.g. Framing">
+        </div>
+      </div>
+
+      <div class="checks">
+        <label class="check-label">
+          <input id="mirror_x" name="mirror_x" type="checkbox">
+          Mirror X
+        </label>
+        <label class="check-label">
+          <input id="cap_ends" name="cap_ends" type="checkbox" checked>
+          Cap Open Ends
+        </label>
+      </div>
+
+      <button id="buildBtn" class="primary" type="submit" disabled>Build Profile</button>
+      <div id="buildStatus" class="badge hidden"></div>
+    </form>
+  </div>
+
+  <script>
+    (function () {
+      'use strict';
+
+      var SVG_NS = 'http://www.w3.org/2000/svg';
+      var SVG_W = 360;
+      var SVG_H = 190;
+      var isReady = false;
+      var isBuilding = false;
+
+      function el(id) {
+        return document.getElementById(id);
+      }
+
+      function numVal(id, fallback) {
+        var val = parseFloat(el(id).value);
+        return Number.isFinite(val) ? val : fallback;
+      }
+
+      // Build one effective parameter set for both preview and payload. Fields
+      // disabled for the active preset keep positive defaults.
+      function effectiveParameters() {
+        var preset = el('preset').value;
+        var usesSectionDims = preset !== 'custom';
+        var usesThickness = preset === 'l_angle' || preset === 'c_channel' || preset === 'baseboard';
+        return {
+          preset: preset,
+          width_mm: usesSectionDims ? numVal('width_mm', 100) : 100,
+          height_mm: usesSectionDims ? numVal('height_mm', 200) : 200,
+          thickness_mm: usesThickness ? numVal('thickness_mm', 10) : 10,
+          anchor: el('anchor').value,
+          offset_x_mm: numVal('offset_x_mm', 0),
+          offset_y_mm: numVal('offset_y_mm', 0),
+          rotation_deg: numVal('rotation_deg', 0),
+          soften_angle_deg: numVal('soften_angle_deg', 20),
+          mirror_x: el('mirror_x').checked,
+          cap_ends: el('cap_ends').checked
+        };
+      }
+
+      function updateBuildButton() {
+        el('buildBtn').disabled = !isReady || isBuilding;
+      }
+
+      function setStatusBadge(node, message, state) {
+        node.classList.remove('hidden', 'ok', 'err');
+        if (state === 'ok') {
+          node.classList.add('ok');
+        } else if (state === 'err') {
+          node.classList.add('err');
+        }
+        node.textContent = String(message || '');
+      }
+
+      function callRuby(callbackName, arg) {
+        if (!window.sketchup || typeof window.sketchup[callbackName] !== 'function') {
+          return false;
+        }
+        if (arguments.length > 1) {
+          window.sketchup[callbackName](arg);
+        } else {
+          window.sketchup[callbackName]();
+        }
+        return true;
+      }
+
+      function createSvgNode(tag, attrs) {
+        var node = document.createElementNS(SVG_NS, tag);
+        var keys = Object.keys(attrs);
+        for (var i = 0; i < keys.length; i++) {
+          node.setAttribute(keys[i], String(attrs[keys[i]]));
+        }
+        return node;
+      }
+
+      function generatePresetPoints(preset, w, h, t) {
+        if (!(w > 0 && h > 0 && t > 0)) {
+          return null;
+        }
+        if (preset === 'rect') {
+          return [[0, 0], [w, 0], [w, h], [0, h]];
+        }
+        if (preset === 'l_angle') {
+          var tl = Math.min(t, w * 0.49, h * 0.49);
+          return [[0, 0], [w, 0], [w, tl], [tl, tl], [tl, h], [0, h]];
+        }
+        if (preset === 'c_channel') {
+          var tc = Math.min(t, w * 0.45, h * 0.45);
+          return [[0, 0], [w, 0], [w, tc], [tc, tc], [tc, h - tc], [w, h - tc], [w, h], [0, h]];
+        }
+        if (preset === 'baseboard') {
+          var tb = Math.min(t, w * 0.6);
+          var sb = Math.min(tb * 1.5, h * 0.4);
+          return [[0, 0], [w, 0], [w, h - sb], [tb, h], [0, h]];
+        }
+        return null;
+      }
+
+      function isFiniteNumber(value) {
+        return typeof value === 'number' && Number.isFinite(value);
+      }
+
+      function parseCustomPoints() {
+        try {
+          var raw = JSON.parse(el('points_mm').value);
+          if (!Array.isArray(raw) || raw.length < 3) {
+            return null;
+          }
+          var out = [];
+          for (var i = 0; i < raw.length; i++) {
+            var pt = raw[i];
+            if (!Array.isArray(pt) || pt.length !== 2) {
+              return null;
+            }
+            if (!isFiniteNumber(pt[0]) || !isFiniteNumber(pt[1])) {
+              return null;
+            }
+            out.push([pt[0], pt[1]]);
+          }
+          return out;
+        } catch (_err) {
+          return null;
+        }
+      }
+
+      function transformPreviewPoints(rawPts, params) {
+        var anchor = params.anchor;
+        var mirrorX = params.mirror_x;
+        var rotDeg = params.rotation_deg;
+        var offX = params.offset_x_mm;
+        var offY = params.offset_y_mm;
+
+        var pts = rawPts.map(function (pt) { return [pt[0], pt[1]]; });
+        if (anchor !== 'origin') {
+          var xs = pts.map(function (p) { return p[0]; });
+          var ys = pts.map(function (p) { return p[1]; });
+          var minX = Math.min.apply(null, xs);
+          var maxX = Math.max.apply(null, xs);
+          var minY = Math.min.apply(null, ys);
+          var maxY = Math.max.apply(null, ys);
+          var cx = minX + (maxX - minX) * 0.5;
+          var cy = minY + (maxY - minY) * 0.5;
+          var ax = 0;
+          var ay = 0;
+          if (anchor === 'bottom_center') { ax = cx; ay = minY; }
+          else if (anchor === 'bottom_left') { ax = minX; ay = minY; }
+          else if (anchor === 'bottom_right') { ax = maxX; ay = minY; }
+          else if (anchor === 'center') { ax = cx; ay = cy; }
+          else if (anchor === 'top_center') { ax = cx; ay = maxY; }
+          else if (anchor === 'top_left') { ax = minX; ay = maxY; }
+          else if (anchor === 'top_right') { ax = maxX; ay = maxY; }
+          pts = pts.map(function (p) { return [p[0] - ax, p[1] - ay]; });
+        }
+
+        if (mirrorX) {
+          pts = pts.map(function (p) { return [-p[0], p[1]]; });
+        }
+
+        if (rotDeg !== 0) {
+          var rad = (rotDeg * Math.PI) / 180.0;
+          var cosA = Math.cos(rad);
+          var sinA = Math.sin(rad);
+          pts = pts.map(function (p) {
+            return [p[0] * cosA - p[1] * sinA, p[0] * sinA + p[1] * cosA];
+          });
+        }
+
+        return pts.map(function (p) { return [p[0] + offX, p[1] + offY]; });
+      }
+
+      function renderPreview() {
+        var svg = el('previewSvg');
+        while (svg.firstChild) {
+          svg.removeChild(svg.firstChild);
+        }
+
+        var params = effectiveParameters();
+        var preset = params.preset;
+        var rawPts = preset === 'custom' ? parseCustomPoints() :
+          generatePresetPoints(preset, params.width_mm, params.height_mm, params.thickness_mm);
+
+        if (!rawPts) {
+          el('previewDims').textContent = 'Invalid profile geometry';
+          var errText = createSvgNode('text', {
+            x: SVG_W / 2,
+            y: SVG_H / 2,
+            'text-anchor': 'middle',
+            fill: '#a61d24',
+            'font-size': 12
+          });
+          errText.textContent = 'Invalid profile dimensions or points';
+          svg.appendChild(errText);
+          return;
+        }
+
+        var pts = transformPreviewPoints(rawPts, params);
+        var offX = params.offset_x_mm;
+        var offY = params.offset_y_mm;
+
+        var allX = pts.map(function (p) { return p[0]; }).concat([0, offX]);
+        var allY = pts.map(function (p) { return p[1]; }).concat([0, offY]);
+        var minX = Math.min.apply(null, allX);
+        var maxX = Math.max.apply(null, allX);
+        var minY = Math.min.apply(null, allY);
+        var maxY = Math.max.apply(null, allY);
+
+        var spanX = Math.max(maxX - minX, 1);
+        var spanY = Math.max(maxY - minY, 1);
+        var pad = 26;
+        var scale = Math.min((SVG_W - pad * 2) / spanX, (SVG_H - pad * 2) / spanY);
+        if (!Number.isFinite(scale) || scale <= 0) {
+          return;
+        }
+
+        var midX = (minX + maxX) * 0.5;
+        var midY = (minY + maxY) * 0.5;
+        var ox = SVG_W * 0.5 - midX * scale;
+        var oy = SVG_H * 0.5 + midY * scale;
+
+        function toSvg(xMm, yMm) {
+          return [ox + xMm * scale, oy - yMm * scale];
+        }
+
+        var pathOrigin = toSvg(0, 0);
+        svg.appendChild(createSvgNode('line', {
+          x1: 0, y1: pathOrigin[1].toFixed(2), x2: SVG_W, y2: pathOrigin[1].toFixed(2),
+          stroke: '#e3e8ef', 'stroke-width': 1
+        }));
+        svg.appendChild(createSvgNode('line', {
+          x1: pathOrigin[0].toFixed(2), y1: 0, x2: pathOrigin[0].toFixed(2), y2: SVG_H,
+          stroke: '#e3e8ef', 'stroke-width': 1
+        }));
+
+        var pointAttr = pts.map(function (p) {
+          var mapped = toSvg(p[0], p[1]);
+          return mapped[0].toFixed(2) + ',' + mapped[1].toFixed(2);
+        }).join(' ');
+
+        svg.appendChild(createSvgNode('polygon', {
+          points: pointAttr,
+          fill: 'rgba(29, 95, 214, 0.18)',
+          stroke: '#1d5fd6',
+          'stroke-width': 2,
+          'stroke-linejoin': 'round'
+        }));
+
+        // Path origin crosshair at (0, 0)
+        svg.appendChild(createSvgNode('line', {
+          x1: (pathOrigin[0] - 7).toFixed(2), y1: pathOrigin[1].toFixed(2),
+          x2: (pathOrigin[0] + 7).toFixed(2), y2: pathOrigin[1].toFixed(2),
+          stroke: '#d63031', 'stroke-width': 1.5
+        }));
+        svg.appendChild(createSvgNode('line', {
+          x1: pathOrigin[0].toFixed(2), y1: (pathOrigin[1] - 7).toFixed(2),
+          x2: pathOrigin[0].toFixed(2), y2: (pathOrigin[1] + 7).toFixed(2),
+          stroke: '#d63031', 'stroke-width': 1.5
+        }));
+
+        // Profile anchor marker at (offset_x_mm, offset_y_mm)
+        var anchorPt = toSvg(offX, offY);
+        svg.appendChild(createSvgNode('circle', {
+          cx: anchorPt[0].toFixed(2),
+          cy: anchorPt[1].toFixed(2),
+          r: 4,
+          fill: '#ffffff',
+          stroke: '#d97706',
+          'stroke-width': 2
+        }));
+
+        var pMinX = Math.min.apply(null, pts.map(function (p) { return p[0]; }));
+        var pMaxX = Math.max.apply(null, pts.map(function (p) { return p[0]; }));
+        var pMinY = Math.min.apply(null, pts.map(function (p) { return p[1]; }));
+        var pMaxY = Math.max.apply(null, pts.map(function (p) { return p[1]; }));
+        el('previewDims').textContent =
+          (pMaxX - pMinX).toFixed(1) + ' x ' + (pMaxY - pMinY).toFixed(1) + ' mm';
+      }
+
+      function syncPresetControls() {
+        var preset = el('preset').value;
+        var isCustom = preset === 'custom';
+        var isRect = preset === 'rect';
+
+        el('customPointsField').classList.toggle('hidden', !isCustom);
+        el('width_mm').disabled = isCustom;
+        el('height_mm').disabled = isCustom;
+        el('thickness_mm').disabled = isCustom || isRect;
+        renderPreview();
+      }
+
+      function populateDefaults(defaults) {
+        if (!defaults) {
+          return;
+        }
+        el('preset').value = defaults.preset || 'rect';
+        el('profile_name').value = defaults.profile_name || '';
+        el('width_mm').value = defaults.width_mm;
+        el('height_mm').value = defaults.height_mm;
+        el('thickness_mm').value = defaults.thickness_mm;
+        el('anchor').value = defaults.anchor || 'bottom_center';
+        el('offset_x_mm').value = defaults.offset_x_mm;
+        el('offset_y_mm').value = defaults.offset_y_mm;
+        el('rotation_deg').value = defaults.rotation_deg;
+        el('soften_angle_deg').value = defaults.soften_angle_deg;
+        el('material_name').value = defaults.material_name || '';
+        el('tag_name').value = defaults.tag_name || '';
+        el('mirror_x').checked = Boolean(defaults.mirror_x);
+        el('cap_ends').checked = defaults.cap_ends !== false;
+        if (Array.isArray(defaults.points_mm) && defaults.points_mm.length >= 3) {
+          el('points_mm').value = JSON.stringify(defaults.points_mm);
+        }
+        syncPresetControls();
+      }
+
+      function updateSelectionBadge(selection) {
+        if (!selection) {
+          return;
+        }
+        setStatusBadge(el('selectionStatus'), selection.message, selection.valid ? 'ok' : 'err');
+      }
+
+      function collectPayload() {
+        var params = effectiveParameters();
+        var payload = {
+          preset: params.preset,
+          profile_name: el('profile_name').value,
+          width_mm: params.width_mm,
+          height_mm: params.height_mm,
+          thickness_mm: params.thickness_mm,
+          anchor: params.anchor,
+          offset_x_mm: params.offset_x_mm,
+          offset_y_mm: params.offset_y_mm,
+          rotation_deg: params.rotation_deg,
+          soften_angle_deg: params.soften_angle_deg,
+          mirror_x: params.mirror_x,
+          cap_ends: params.cap_ends,
+          material_name: el('material_name').value,
+          tag_name: el('tag_name').value
+        };
+        if (params.preset === 'custom') {
+          payload.points_mm = parseCustomPoints();
+        }
+        return payload;
+      }
+
+      window.ProfileAssemblyUI = {
+        onInit: function (data) {
+          var firstInit = !isReady;
+          isReady = true;
+          if (firstInit) {
+            if (data && data.defaults) {
+              populateDefaults(data.defaults);
+            }
+            if (data && data.selection) {
+              updateSelectionBadge(data.selection);
+            }
+          } else if (data && data.selection) {
+            updateSelectionBadge(data.selection);
+          }
+          updateBuildButton();
+        },
+        onSelectionInfo: function (selection) {
+          updateSelectionBadge(selection);
+        },
+        onBuildResult: function (result) {
+          isBuilding = false;
+          updateBuildButton();
+          if (result && result.selection) {
+            updateSelectionBadge(result.selection);
+          }
+          if (!result) {
+            return;
+          }
+          setStatusBadge(el('buildStatus'), result.message, result.ok ? 'ok' : 'err');
+        }
+      };
+
+      document.addEventListener('DOMContentLoaded', function () {
+        isReady = false;
+        isBuilding = false;
+        updateBuildButton();
+        el('preset').addEventListener('change', syncPresetControls);
+
+        var inputs = el('profileForm').querySelectorAll('input, select, textarea');
+        for (var i = 0; i < inputs.length; i++) {
+          inputs[i].addEventListener('input', renderPreview);
+          inputs[i].addEventListener('change', renderPreview);
+        }
+
+        el('refreshBtn').addEventListener('click', function () {
+          callRuby('get_selection_info');
+        });
+
+        el('profileForm').addEventListener('submit', function (event) {
+          event.preventDefault();
+          if (!isReady || isBuilding) {
+            return;
+          }
+          var payload = collectPayload();
+          if (payload.preset === 'custom' && !payload.points_mm) {
+            setStatusBadge(
+              el('buildStatus'),
+              'Invalid custom points JSON: coordinates must be finite numbers.',
+              'err'
+            );
+            return;
+          }
+          isBuilding = true;
+          updateBuildButton();
+          if (!callRuby('build_profile', JSON.stringify(payload))) {
+            isBuilding = false;
+            updateBuildButton();
+            setStatusBadge(el('buildStatus'), 'SketchUp bridge unavailable.', 'err');
+          }
+        });
+
+        syncPresetControls();
+        if (!callRuby('ready')) {
+          setStatusBadge(el('selectionStatus'), 'Preview mode (outside SketchUp).', 'warn');
+        }
+      });
+    })();
+  </script>
+</body>
+</html>
