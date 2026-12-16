@@ -7,3 +7,4 @@
 5. Setiap modifikasi geometri wajib dibungkus `model.start_operation('Nama', true)` dan `model.commit_operation` dengan blok `rescue` yang memanggil `model.abort_operation`.
 6. Satuan internal SketchUp adalah Inci. Selalu lakukan konversi eksplisit (`.mm`, `.m`, `.to_mm`).
 7. Tugas dianggap selesai hanya jika `bundle exec rubocop src/` lulus dengan 0 offense.
+8. Sebelum mulai menulis atau mengaudit kode, wajib baca seluruh `SKILL.md` yang tercantum di header `.tmp/handoff.md` bersama `LESSONS.md` dan `DECISIONS.md`.

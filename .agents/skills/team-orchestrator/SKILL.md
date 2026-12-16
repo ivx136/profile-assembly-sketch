@@ -19,8 +19,10 @@ Semua agen wajib mematuhi `AGENTS.md`, `.agents/skills/sketchup-ruby-api-guard/S
 - Agy **hanya** boleh mengedit langsung file UI ringan (`[AGY-UI]`), menjalankan `bundle exec rubocop src/`, dan melakukan verifikasi live lewat SketchUp MCP (`[AGY-MCP]`).
 
 ## 1. Fase Plan (Tab 1 - Agy)
-- Baca `AGENTS.md`, kedua skill SketchUp di `.agents/skills/`, dan isi `src/`.
+- Jalankan audit `.agents/skills/skill-architect/SKILL.md` terlebih dahulu (scan `.agents/skills/`, putuskan pakai/perbarui/buat skill domain baru bila masuk domain besar) sebelum menulis atau memperbarui `SPEC.md` dan `.tmp/handoff.md`.
+- Baca `AGENTS.md`, kedua skill dasar SketchUp di `.agents/skills/`, `LESSONS.md`, `DECISIONS.md`, dan isi `src/`.
 - Susun arsitektur di `SPEC.md` dan pecah daftar tugas atomik di `TASKS.md` dengan tag `[PI-BUILDER]`, `[CODEX-3D]`, `[AGY-UI]`, atau `[AGY-MCP]`.
+- Saat menulis `.tmp/handoff.md`, wajib cantumkan path semua `SKILL.md` relevan di bagian header file.
 - Berhenti setelah rencana siap jika diminta konfirmasi.
 
 ## 2. Fase Execute (Lintas 3 Tab Berurutan)
@@ -30,3 +32,8 @@ Kerjakan `TASKS.md` satu per satu secara berurutan:
 - **`[AGY-UI]`**: Agy mengedit langsung file UI ringan di `src/dev_profile_assembly/ui/` (dan aset ikon UI bila perlu), lalu menjalankan `bundle exec rubocop src/` (atau `bundle exec rubocop -c .rubocop.yml src/`) hingga 0 offense.
 - **QA Review**: Dilakukan user di **Tab 3 (`codex`)** terhadap perubahan di `src/`. Jika ada temuan perbaikan, delegasikan perbaikan ke **Tab 2 (`kenari pi`)** (via `.tmp/handoff.md` + 1 baris prompt) atau langsung oleh Agy khusus untuk file UI ringan (`[AGY-UI]`).
 - **`[AGY-MCP]`**: Setelah lint `bundle exec rubocop src/` lulus 0 offense dan QA review selesai, Agy me-reload plugin di SketchUp Desktop via SketchUp MCP, menguji geometri dan 1x `Sketchup.undo`, lalu menandai `[x]` di `TASKS.md`.
+
+## 3. Fase Compound (Setelah Verifikasi MCP Lulus)
+- Tambahkan skenario regresi ke `tests/sketchup_smoke/run_all.rb`.
+- Catat pelajaran penting ke `LESSONS.md` dan keputusan arsitektur final ke `DECISIONS.md`.
+- Jalankan aturan promosi `skill-architect`: pindahkan pelajaran permanen dari `LESSONS.md` ke `SKILL.md` domain terkait, lalu pangkas `LESSONS.md` agar tetap di bawah 80 baris.
