@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  lint-and-checks:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Ruby 3.2
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.2"
+          bundler-cache: true
+
+      - name: Run RuboCop
+        run: bundle exec rubocop -c .rubocop.yml src/
+
+      - name: Verify PDF assets have no CRLF corruption
+        run: |
+          ruby -e '
+            pdfs = Dir.glob("src/**/*.pdf")
+            bad = pdfs.select { |f| File.binread(f).include?("\r\n") }
+            abort("CRLF detected in PDF(s): #{bad.join(", ")}") unless bad.empty?
+            puts "Checked #{pdfs.size} PDF asset(s): OK"
+          '
+
+      - name: Run Ruby unit tests (if present)
+        run: |
+          if ls tests/unit/*_test.rb 1> /dev/null 2>&1; then
+            ruby -Ilib:src:tests -e 'Dir.glob("tests/unit/*_test.rb").each { |f| require File.expand_path(f) }'
+          else
+            echo "No unit tests in tests/unit/ yet — skipping."
+          fi
