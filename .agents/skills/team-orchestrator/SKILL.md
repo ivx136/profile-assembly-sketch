@@ -1,22 +1,32 @@
 ---
 name: team-orchestrator
-description: Orkestrasi Full CLI dengan Agy (Neon Planner, Hydrogen Executor), Pi DeepSeek 4.1 Flash (Builder/Fixer), dan Codex GPT 6.3 Astra (3D Math & QA Reviewer) untuk plugin SketchUp Profile Assembly.
+description: Orkestrasi workflow 3 tab mandiri dengan Tab 1 Agy (Plan/UI/SketchUp MCP), Tab 2 kenari pi (Builder/Fixer), dan Tab 3 codex (Geometri 3D & QA Review) untuk plugin SketchUp Profile Assembly.
 ---
 
-# Protokol Full CLI Profile Assembly
+# Protokol 3 Tab Mandiri Profile Assembly
 
 Semua agen wajib mematuhi `AGENTS.md`, `.agents/skills/sketchup-ruby-api-guard/SKILL.md`, dan `.agents/skills/sketchup-ew-compliance/SKILL.md`.
 
-## 1. Fase Plan (Gemini 4 Neon)
+## Pembagian Peran 3 Tab
+- **Tab 1 (Agy)**: Perencanaan (`SPEC.md`, `TASKS.md`), penyusunan handoff brief (`.tmp/handoff.md`), file UI ringan (`[AGY-UI]`), validasi `bundle exec rubocop src/`, dan verifikasi live via SketchUp MCP (`[AGY-MCP]`).
+- **Tab 2 (`kenari pi`)**: Implementasi dan perbaikan modul aplikasi (`[PI-BUILDER]`, fix temuan review).
+- **Tab 3 (`codex`)**: Implementasi modul geometri 3D (`[CODEX-3D]`) dan QA review diff/kode.
+
+## Aturan Ketat Eksekusi Agy
+- **Dilarang** mengeksekusi `pi`, `kenari pi`, atau `codex` lewat `scripts/dispatch.ps1` dari dalam Agy.
+- **Dilarang** melakukan fallback menulis kode backend/geometri di `src/` sendiri saat tugas berlabel `[PI-BUILDER]` atau `[CODEX-3D]`.
+- Untuk tugas `[PI-BUILDER]` atau `[CODEX-3D]`, Agy cukup menyiapkan brief teknis singkat ke `.tmp/handoff.md`, lalu **berhenti** dan berikan **1 baris prompt siap copy-paste** ke user untuk ditempel di Tab Pi atau Tab Codex.
+- Agy **hanya** boleh mengedit langsung file UI ringan (`[AGY-UI]`), menjalankan `bundle exec rubocop src/`, dan melakukan verifikasi live lewat SketchUp MCP (`[AGY-MCP]`).
+
+## 1. Fase Plan (Tab 1 - Agy)
 - Baca `AGENTS.md`, kedua skill SketchUp di `.agents/skills/`, dan isi `src/`.
 - Susun arsitektur di `SPEC.md` dan pecah daftar tugas atomik di `TASKS.md` dengan tag `[PI-BUILDER]`, `[CODEX-3D]`, `[AGY-UI]`, atau `[AGY-MCP]`.
 - Berhenti setelah rencana siap jika diminta konfirmasi.
 
-## 2. Fase Execute (Gemini 4 Hydrogen)
-Kerjakan `TASKS.md` satu per satu secara berurutan (dilarang menjalankan Pi dan Codex bersamaan):
-- `[PI-BUILDER]`: `powershell -ExecutionPolicy Bypass -File scripts/dispatch.ps1 -Mode build -Task "ISI_TICKET"`
-- `[CODEX-3D]`: `powershell -ExecutionPolicy Bypass -File scripts/dispatch.ps1 -Mode math3d -Task "ISI_TICKET"`
-- `[AGY-UI]`: Edit file di `src/dev_profile_assembly/ui/`, lalu jalankan `powershell -ExecutionPolicy Bypass -File scripts/dispatch.ps1 -Mode lint`
-- Setelah `[PI-BUILDER]` atau `[AGY-UI]` selesai, WAJIB audit: `powershell -ExecutionPolicy Bypass -File scripts/dispatch.ps1 -Mode review`
-- Jika `.tmp/last-review.jsonl` berisi `CHANGES_REQUESTED`, jalankan `powershell -ExecutionPolicy Bypass -File scripts/dispatch.ps1 -Mode fix` (maksimal 2x), lalu ulangi `-Mode review`.
-- `[AGY-MCP]`: Reload plugin di SketchUp Desktop via SketchUp MCP, tes geometri dan 1x `Sketchup.undo`, lalu tandai `[x]` di `TASKS.md`.
+## 2. Fase Execute (Lintas 3 Tab Berurutan)
+Kerjakan `TASKS.md` satu per satu secara berurutan:
+- **`[PI-BUILDER]`**: Agy menulis brief teknis singkat di `.tmp/handoff.md` lalu berhenti dan memberikan 1 baris prompt copy-paste untuk dijalankan user di **Tab 2 (`kenari pi`)**.
+- **`[CODEX-3D]`**: Agy menulis brief teknis singkat di `.tmp/handoff.md` lalu berhenti dan memberikan 1 baris prompt copy-paste untuk dijalankan user di **Tab 3 (`codex`)**.
+- **`[AGY-UI]`**: Agy mengedit langsung file UI ringan di `src/dev_profile_assembly/ui/` (dan aset ikon UI bila perlu), lalu menjalankan `bundle exec rubocop src/` (atau `bundle exec rubocop -c .rubocop.yml src/`) hingga 0 offense.
+- **QA Review**: Dilakukan user di **Tab 3 (`codex`)** terhadap perubahan di `src/`. Jika ada temuan perbaikan, delegasikan perbaikan ke **Tab 2 (`kenari pi`)** (via `.tmp/handoff.md` + 1 baris prompt) atau langsung oleh Agy khusus untuk file UI ringan (`[AGY-UI]`).
+- **`[AGY-MCP]`**: Setelah lint `bundle exec rubocop src/` lulus 0 offense dan QA review selesai, Agy me-reload plugin di SketchUp Desktop via SketchUp MCP, menguji geometri dan 1x `Sketchup.undo`, lalu menandai `[x]` di `TASKS.md`.
