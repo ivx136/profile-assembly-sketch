@@ -1,0 +1,15 @@
+plugins:
+  - rubocop-sketchup
+
+AllCops:
+  DisabledByDefault: true
+  TargetRubyVersion: 3.2
+
+SketchupDeprecations:
+  Enabled: true
+SketchupPerformance:
+  Enabled: true
+SketchupRequirements:
+  Enabled: true
+SketchupSuggestions:
+  Enabled: true

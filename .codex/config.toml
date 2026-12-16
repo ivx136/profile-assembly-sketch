@@ -1,0 +1,16 @@
+model = "gpt-6.3-astra"
+model_reasoning_effort = "high"
+approval_policy = "never"
+sandbox_mode = "workspace-write"
+
+[profiles.planner3d]
+model = "gpt-6.3-astra"
+model_reasoning_effort = "xhigh"
+
+[profiles.reviewer]
+model = "gpt-6.3-astra"
+model_reasoning_effort = "high"
+
+[profiles.fast]
+model = "gpt-6.3-astra"
+model_reasoning_effort = "low"
