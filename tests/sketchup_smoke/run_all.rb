@@ -9,16 +9,19 @@ require 'json'
 module DevName
   module ProfileAssembly
     module SmokeTests
-      ROOT_SRC = File.expand_path('../../src/dev_profile_assembly', __dir__)
+      ROOT_PARENT = File.expand_path('../../src', __dir__)
+      ROOT_SRC = File.join(ROOT_PARENT, 'dev_profile_assembly')
 
       module_function
 
       def reload_plugin!
+        $LOAD_PATH.unshift(ROOT_PARENT) unless $LOAD_PATH.include?(ROOT_PARENT)
         [
           'core/schema/profile_spec.rb',
           'core/schema/attribute_store.rb',
           'core/geometry/path_extractor.rb',
           'core/geometry/miter_sweep.rb',
+          'core/builder.rb',
           'main.rb'
         ].each do |rel|
           load File.join(ROOT_SRC, rel)
@@ -32,7 +35,8 @@ module DevName
 
         results = {
           path_extractor: test_path_extractor(model, initial_entities, initial_defs),
-          miter_sweep: test_miter_sweep(model, initial_entities, initial_defs)
+          miter_sweep: test_miter_sweep(model, initial_entities, initial_defs),
+          builder: test_builder(model, initial_entities, initial_defs)
         }
         results[:all_passed] = results.values.all? { |section| section[:passed] }
         results
@@ -162,6 +166,64 @@ module DevName
         cases[:closed_loop] = verify_undo!(model, g5, initial_entities, initial_defs, 'Case 5')
 
         { passed: true, cases: cases }
+      end
+
+      def test_builder(model, initial_entities, initial_defs)
+        builder = DevName::ProfileAssembly::Core::Builder
+        spec_cls = DevName::ProfileAssembly::Core::Schema::ProfileSpec
+        store = DevName::ProfileAssembly::Core::Schema::AttributeStore
+        path_err = DevName::ProfileAssembly::Core::Geometry::PathError
+        geom_err = DevName::ProfileAssembly::Core::Geometry::GeometryError
+
+        spec = spec_cls.new(profile_name: 'Builder Smoke', preset: 'rect', width_mm: 100, height_mm: 200, cap_ends: true)
+
+        raised_model = false
+        begin
+          builder.build_from_selection(nil, spec)
+        rescue geom_err
+          raised_model = true
+        end
+        raise 'Builder nil model guard failed' unless raised_model
+
+        raised_empty = false
+        begin
+          builder.build_from_edges(model, [], spec)
+        rescue path_err
+          raised_empty = true
+        end
+        raise 'Builder empty edges guard failed' unless raised_empty
+
+        model.start_operation('Profile Assembly: Smoke Builder Path', true)
+        path_edges = model.active_entities.add_edges(
+          Geom::Point3d.new(0, 0, 0),
+          Geom::Point3d.new(1500.mm, 0, 0),
+          Geom::Point3d.new(1500.mm, 1000.mm, 0)
+        )
+        model.commit_operation
+
+        res_edges = builder.build_from_edges(model, path_edges, spec)
+        g_edges = res_edges[:group]
+        raise 'Builder.build_from_edges failed' unless g_edges.valid? && g_edges.manifold? && res_edges[:face_count] == 10 && store.load(g_edges)
+
+        Sketchup.undo
+        raise 'Builder.build_from_edges 1x undo failed' unless !g_edges.valid? && path_edges.all?(&:valid?)
+
+        model.selection.clear
+        model.selection.add(path_edges)
+        res_sel = builder.build_from_selection(model, spec)
+        g_sel = res_sel[:group]
+        raise 'Builder.build_from_selection failed' unless g_sel.valid? && g_sel.manifold? && res_sel[:face_count] == 10 && store.load(g_sel)
+
+        Sketchup.undo
+        raise 'Builder.build_from_selection 1x undo failed' unless !g_sel.valid? && path_edges.all?(&:valid?)
+
+        model.selection.clear
+        Sketchup.undo
+        after_entities = model.entities.size
+        after_defs = model.definitions.size
+        raise 'Builder cleanup undo failed' unless after_entities == initial_entities && after_defs == initial_defs && path_edges.none?(&:valid?)
+
+        { passed: true, undo_clean: true, entities: after_entities, definitions: after_defs }
       end
     end
   end

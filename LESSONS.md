@@ -8,3 +8,6 @@
 
 3. **Toleransi geometri dan triangulasi quad di belokan 3D compound harus selaras dengan toleransi `0.001"` SketchUp**:
    Menggunakan toleransi lebih kecil dari `0.001"` (~`0.0254 mm`) membuat profil/jalur lolos validasi namun kolaps saat `entities.add_face`. Selain itu, pada pertemuan jalur menanjak (ramp) dengan belokan horizontal 90°, dua penampang Z-up yang diproyeksikan ke bidang miter yang sama tidak selalu berhimpit; meratakan ring bersama (`shared_ring`) disertai triangulasi quad non-planar menghasilkan mesh `manifold? == true` tanpa retak maupun penyekat internal.
+
+4. **Kualifikasi `::UI` dan `$LOAD_PATH` saat memuat `main.rb`**:
+   Di dalam `module DevName::ProfileAssembly`, selalu gunakan `::UI` (root SketchUp `UI`) untuk `::UI::Command`, `::UI::Toolbar`, `::UI.menu`, dan `::UI.messagebox` agar tidak tertimpa ketika `DevName::ProfileAssembly::UI` didefinisikan. Selain itu, ketika me-reload modul di luar Extension Manager (mis. via MCP/Console), pastikan folder `src/` ada di `$LOAD_PATH` sebelum `Sketchup.require 'dev_profile_assembly/...'`.
