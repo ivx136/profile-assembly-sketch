@@ -427,9 +427,10 @@ module DevName
           end
 
           def each_path_prefix(expanded)
-            normalized = expanded.tr('\\', '/')
+            windows = windows_platform?
+            normalized = windows ? expanded.tr('\\', '/') : expanded
             prefixes = []
-            if normalized.start_with?('//')
+            if windows && normalized.start_with?('//')
               parts = normalized.sub(%r{\A//}, '').split('/')
               return [expanded] if parts.size < 2
 
@@ -444,7 +445,7 @@ module DevName
               return prefixes
             end
 
-            if normalized.match?(/\A[A-Za-z]:/)
+            if windows && normalized.match?(/\A[A-Za-z]:/)
               current = "#{normalized[0, 2]}/"
               prefixes << current
               normalized[3..].to_s.split('/').each do |part|
@@ -467,21 +468,17 @@ module DevName
             prefixes
           end
 
-          def same_path?(left, right)
-            left_norm = left.to_s.tr('\\', '/')
-            right_norm = right.to_s.tr('\\', '/')
-            return left_norm.downcase == right_norm.downcase if windows_platform?
+          def comparable_path(path)
+            windows_platform? ? path.to_s.tr('\\', '/').downcase : path.to_s
+          end
 
-            left_norm == right_norm
+          def same_path?(left, right)
+            comparable_path(left) == comparable_path(right)
           end
 
           def contained_path?(child, parent)
-            child_norm = child.to_s.tr('\\', '/')
-            parent_norm = parent.to_s.tr('\\', '/')
-            if windows_platform?
-              child_norm = child_norm.downcase
-              parent_norm = parent_norm.downcase
-            end
+            child_norm = comparable_path(child)
+            parent_norm = comparable_path(parent)
             child_norm = child_norm.sub(%r{/+\z}, '') unless child_norm == '/'
             parent_norm = parent_norm.sub(%r{/+\z}, '') unless parent_norm == '/'
             prefix = parent_norm.end_with?('/') ? parent_norm : "#{parent_norm}/"
@@ -813,19 +810,27 @@ module DevName
           end
 
           def next_available_name(original, index)
-            number = index[:next_suffix_by_base][original] || 2
+            cache = index[:next_suffix_by_base]
+            number = 2
+            first_key = nil
             loop do
               suffix = " (#{number})"
-              base = original
-              if base.length + suffix.length > MAX_NAME_LENGTH
-                base = base[0, MAX_NAME_LENGTH - suffix.length].to_s.rstrip
-              end
-              candidate = "#{base}#{suffix}"
-              if index[:names].key?(candidate)
-                number += 1
+              base = original[0, MAX_NAME_LENGTH - suffix.length].rstrip
+              # Longer suffixes can merge distinct prefixes without exhausting their shorter suffixes.
+              key = [base, suffix.length]
+              first_key ||= key
+              cached = cache[key]
+              if cached && cached > number
+                number = cached
                 next
               end
-              index[:next_suffix_by_base][original] = number + 1
+
+              candidate = "#{base}#{suffix}"
+              number += 1
+              cache[key] = number
+              next if index[:names].key?(candidate)
+
+              cache[first_key] = number
               return candidate
             end
           end
@@ -842,8 +847,8 @@ module DevName
             explicit_name = entry.key?('name') ? entry['name'] : entry[:name]
             raise LibraryError, 'Preset spec must be an object.' unless raw_spec.is_a?(Hash)
 
+            validate_raw_derived_name!(kind, raw_spec)
             if explicit_name.nil?
-              validate_raw_derived_name!(kind, raw_spec)
               spec = coerce_spec(kind, raw_spec)
               name = derive_name(kind, spec)
             else

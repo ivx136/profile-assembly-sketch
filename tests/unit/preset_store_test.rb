@@ -555,6 +555,26 @@ class PresetStoreTest < Minitest::Test
     assert_equal second[:id], @store.get('profile', second[:id])[:id]
   end
 
+  def test_posix_containment_preserves_literal_backslashes_and_checks_symlink_prefixes
+    link = '/data/rail\archive/link'
+    stat = Struct.new(:directory?, :symlink?)
+    lookup = ->(path) { stat.new(path != link, path == link) }
+
+    stub_singleton_method(@store, :windows_platform?, -> { false }) do
+      stub_singleton_method(File, :expand_path, ->(path) { path }) do
+        stub_singleton_method(File, :lstat, lookup) do
+          error = assert_raises(LibraryError) do
+            @store.send(:validate_directory_chain!, "#{link}/presets")
+          end
+          assert_includes error.message, link
+        end
+      end
+      assert_equal ['/', '/data', '/data/rail\archive'], @store.send(:each_path_prefix, '//data/rail\archive')
+      refute @store.send(:contained_path?, link, '/data/rail')
+      refute @store.send(:same_path?, link, '/data/rail/archive/link')
+    end
+  end
+
   def test_containment_rejects_symlinks_and_junctions
     outside = make_outside_dir
     outside_record = File.join(outside, 'escaped.json')
@@ -825,6 +845,57 @@ class PresetStoreTest < Minitest::Test
     assert_equal 0, profile_summary[:overwritten]
     assert_equal 1, profile_summary[:errors].size
     assert_equal 40.0, @store.get('profile', 'Rail')[:spec].width_mm
+  end
+
+  def test_import_rejects_raw_control_characters_even_with_explicit_names
+    bundle_path = File.join(@tmpdir, 'explicit_names.json')
+    profile = profile_spec.to_h.merge('profile_name' => "Rail\0")
+    assembly = assembly_spec.to_h.merge('assembly_name' => "Rail\0")
+    File.write(bundle_path, JSON.generate(
+      'library_version' => '1.0',
+      'profiles' => [{ 'name' => 'Profile', 'spec' => profile }],
+      'assemblies' => [{ 'name' => 'Assembly', 'spec' => assembly }]
+    ))
+
+    summary = @store.import_bundle(bundle_path)
+    assert_equal 0, summary[:imported]
+    assert_equal 2, summary[:errors].size
+    assert_match(/profiles\[0\].*control characters/, summary[:errors].first)
+    assert_match(/assemblies\[0\].*control characters/, summary[:errors].last)
+    assert_empty @store.list('profile')
+    assert_empty @store.list('assembly')
+  end
+
+  def test_rename_shares_suffix_search_across_truncated_names
+    index = @store.send(:empty_index)
+    names = index[:names]
+    prefix = 'R' * (PresetStore::MAX_NAME_LENGTH - 4)
+    probes = 0
+    lookup = lambda do |name|
+      probes += 1
+      names.include?(name)
+    end
+
+    stub_singleton_method(names, :key?, lookup) do
+      300.times do |i|
+        original = prefix + format('%04d', i)
+        names[original] = true
+        renamed = @store.send(:next_available_name, original, index)
+        suffix = " (#{i + 2})"
+        assert_equal prefix[0, PresetStore::MAX_NAME_LENGTH - suffix.length] + suffix, renamed
+        names[renamed] = true
+      end
+
+      # This shorter name joins the same sequence only when the suffix reaches two digits.
+      shorter = prefix.chop
+      (2..9).each do |number|
+        renamed = @store.send(:next_available_name, shorter, index)
+        assert_equal "#{shorter} (#{number})", renamed
+        names[renamed] = true
+      end
+      assert_equal "#{shorter.chop} (302)", @store.send(:next_available_name, shorter, index)
+    end
+    assert_operator probes, :<=, 320
   end
 
   def test_import_index_updates_for_duplicates_within_same_bundle
