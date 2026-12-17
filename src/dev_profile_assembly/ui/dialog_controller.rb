@@ -607,8 +607,9 @@ module DevName
             end
 
             target_model_id = envelope[:target_model_id]
-            if !target_model_id.nil? && !target_model_id.is_a?(Integer)
-              raise ArgumentError, 'Update target_model_id must be an Integer.'
+            unless target_model_id.is_a?(Integer)
+              raise ArgumentError,
+                    'Update target_model_id is required. Click "Load Selected Assembly" before updating.'
             end
             raise ArgumentError, 'Assembly update payload is missing assembly.' unless envelope.key?(:assembly)
 
@@ -616,14 +617,17 @@ module DevName
           end
 
           def validate_update_target!(model, group, target_entity_id, target_model_id)
-            if !target_model_id.nil? && model_id_for(model) != target_model_id
+            current_model_id = model_id_for(model)
+            unless current_model_id.is_a?(Integer) && target_model_id.is_a?(Integer) &&
+                   current_model_id == target_model_id
               raise ArgumentError,
                     'Active SketchUp model changed since the assembly was loaded. ' \
                     'Click "Load Selected Assembly" before updating.'
             end
 
             current_id = entity_id_for(group)
-            return if !current_id.nil? && current_id == target_entity_id
+            return if current_id.is_a?(Integer) && target_entity_id.is_a?(Integer) &&
+                      current_id == target_entity_id
 
             raise ArgumentError,
                   "Selected assembly changed (expected target ID #{target_entity_id}, " \

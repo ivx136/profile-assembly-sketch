@@ -351,7 +351,8 @@ class DialogControllerTest < Minitest::Test
   end
 
   class FakeModel < Sketchup::Model
-    attr_reader :selection, :definitions
+    attr_accessor :selection
+    attr_reader :definitions
 
     def initialize(selection: [], definitions: [])
       @selection = selection
@@ -553,7 +554,11 @@ class DialogControllerTest < Minitest::Test
     d1.trigger('build_assembly', JSON.generate(AssemblySpec.preset('simple_railing').to_h))
     d1.trigger(
       'update_assembly',
-      JSON.generate({ target_entity_id: 1, assembly: AssemblySpec.preset('simple_railing').to_h })
+      JSON.generate({
+        target_entity_id: 1,
+        target_model_id: @model.object_id,
+        assembly: AssemblySpec.preset('simple_railing').to_h
+      })
     )
     assert_equal before, d3.scripts.size
     assert_empty d1.scripts
@@ -572,7 +577,11 @@ class DialogControllerTest < Minitest::Test
     dialog.trigger('build_assembly', JSON.generate(AssemblySpec.preset('simple_railing').to_h))
     dialog.trigger(
       'update_assembly',
-      JSON.generate({ target_entity_id: 42, assembly: AssemblySpec.preset('simple_railing').to_h })
+      JSON.generate({
+        target_entity_id: 42,
+        target_model_id: @model.object_id,
+        assembly: AssemblySpec.preset('simple_railing').to_h
+      })
     )
 
     assert_equal 0, builder_calls
@@ -955,33 +964,52 @@ class DialogControllerTest < Minitest::Test
     assert_same asm_group, rebuilt_calls.first[1]
     assert_equal 'Fence Panel', rebuilt_calls.first[2].assembly_name
 
-    # B1 & selection/payload guards: must fail-fast BEFORE calling rebuild_group
+    # 1. B1: Different group (different entityID) within the SAME model instance
+    @model.selection = [other_group]
+    dialog.trigger('update_assembly', JSON.generate(valid_envelope))
+    same_model_err = dialog.last_dispatch
+    assert_equal 'onBuildResult', same_model_err[:handler]
+    refute same_model_err[:payload]['ok']
+    assert_includes same_model_err[:payload]['message'], 'Selected assembly changed'
+
+    # 2. B1: Different model with the SAME entityID and full target_model_id
+    other_model = FakeModel.new(selection: [same_id_other_model_group])
+    @model = other_model
+    dialog.trigger('update_assembly', JSON.generate(valid_envelope))
+    other_model_err = dialog.last_dispatch
+    assert_equal 'onBuildResult', other_model_err[:handler]
+    refute other_model_err[:payload]['ok']
+    assert_includes other_model_err[:payload]['message'], 'Active SketchUp model changed'
+
+    # 3. B1: Missing, nil, or non-Integer target_model_id / target_entity_id & selection guards
     corrupt_group = make_assembly_group(entity_id: 910)
     corrupt_group.attribute_dictionary(AttributeStore::DICTIONARY_NAME)['assembly_json'] = '{}'
-    other_model = FakeModel.new(selection: [same_id_other_model_group])
+    original_model = FakeModel.new(selection: [asm_group])
+    original_envelope = valid_envelope.merge(target_model_id: original_model.object_id)
 
     bad_cases = [
-      [FakeModel.new(selection: [other_group]), JSON.generate(valid_envelope)],
-      [other_model, JSON.generate(valid_envelope)],
-      [FakeModel.new(selection: [asm_group]), JSON.generate(updated_hash)],
+      [original_model, JSON.generate({ target_entity_id: 909, assembly: updated_hash })],
+      [original_model, JSON.generate({ target_entity_id: 909, target_model_id: nil, assembly: updated_hash })],
+      [original_model, JSON.generate({ target_entity_id: 909, target_model_id: '123', assembly: updated_hash })],
+      [original_model, JSON.generate(updated_hash)],
       [
-        FakeModel.new(selection: [asm_group]),
-        JSON.generate({ target_entity_id: nil, target_model_id: @model.object_id, assembly: updated_hash })
+        original_model,
+        JSON.generate({ target_entity_id: nil, target_model_id: original_model.object_id, assembly: updated_hash })
       ],
       [
-        FakeModel.new(selection: [asm_group]),
-        JSON.generate({ target_entity_id: '909', target_model_id: @model.object_id, assembly: updated_hash })
+        original_model,
+        JSON.generate({ target_entity_id: '909', target_model_id: original_model.object_id, assembly: updated_hash })
       ],
       [
-        FakeModel.new(selection: [asm_group]),
-        JSON.generate({ target_entity_id: 909, extra: 1, assembly: updated_hash })
+        original_model,
+        JSON.generate({ target_entity_id: 909, target_model_id: original_model.object_id, extra: 1, assembly: updated_hash })
       ],
-      [FakeModel.new(selection: []), JSON.generate(valid_envelope)],
-      [FakeModel.new(selection: [asm_group, make_assembly_group(entity_id: 911)]), JSON.generate(valid_envelope)],
-      [FakeModel.new(selection: [asm_group, make_open_edges.first]), JSON.generate(valid_envelope)],
-      [FakeModel.new(selection: [corrupt_group]), JSON.generate(valid_envelope)],
-      [nil, JSON.generate(valid_envelope)],
-      [FakeModel.new(selection: [asm_group]), '{bad_json']
+      [FakeModel.new(selection: []), JSON.generate(original_envelope)],
+      [FakeModel.new(selection: [asm_group, make_assembly_group(entity_id: 911)]), JSON.generate(original_envelope)],
+      [FakeModel.new(selection: [asm_group, make_open_edges.first]), JSON.generate(original_envelope)],
+      [FakeModel.new(selection: [corrupt_group]), JSON.generate(original_envelope)],
+      [nil, JSON.generate(original_envelope)],
+      [original_model, '{bad_json']
     ]
     bad_cases.each do |bad_model, payload|
       @model = bad_model
@@ -1072,7 +1100,7 @@ class DialogControllerTest < Minitest::Test
       dialog.trigger('build_profile', { 'preset' => 'rect' })
       dialog.trigger(
         'update_assembly',
-        { target_entity_id: 42, assembly: AssemblySpec.preset('simple_railing').to_h }
+        { target_entity_id: 42, target_model_id: @model.object_id, assembly: AssemblySpec.preset('simple_railing').to_h }
       )
       raise GeometryError, 'Simulated failure inside build'
     end

@@ -851,18 +851,21 @@
         return isBuilding || pendingLoadAssembly || pendingLoadPreset;
       }
 
+      function isValidTargetId(value) {
+        return typeof value === 'number' && Number.isInteger(value);
+      }
+
       function hasMatchingLoadedTarget() {
-        if (!hasValidSelectedAssembly() || loadedTargetEntityId === null) {
+        if (!hasValidSelectedAssembly()) {
           return false;
         }
         var selAsm = selectionState.selected_assembly;
-        if (selAsm.entity_id !== loadedTargetEntityId) {
-          return false;
-        }
-        if (loadedTargetModelId !== null && selAsm.model_id != null && selAsm.model_id !== loadedTargetModelId) {
-          return false;
-        }
-        return true;
+        return isValidTargetId(loadedTargetEntityId) &&
+          isValidTargetId(loadedTargetModelId) &&
+          isValidTargetId(selAsm.entity_id) &&
+          isValidTargetId(selAsm.model_id) &&
+          selAsm.entity_id === loadedTargetEntityId &&
+          selAsm.model_id === loadedTargetModelId;
       }
 
       function updateActionButtons() {
@@ -2002,9 +2005,9 @@
               if (xRot < minCompX) { minCompX = xRot; }
               if (xRot > maxCompX) { maxCompX = xRot; }
             }
-            if ((maxCompX - minCompX) < 1.0) {
-              minCompX = -0.5;
-              maxCompX = 0.5;
+            if (!Number.isFinite(minCompX) || !Number.isFinite(maxCompX) || maxCompX <= minCompX) {
+              minCompX = -0.05;
+              maxCompX = 0.05;
             }
           } else {
             var effW = Math.abs(cw * Math.cos(rad)) + Math.abs(cd * Math.sin(rad));
@@ -2592,10 +2595,10 @@
           isBuilding = false;
           if (result && result.ok && result.mode === 'assembly') {
             if (result.action === 'update') {
-              if (result.entity_id != null) {
+              if (isValidTargetId(result.entity_id)) {
                 loadedTargetEntityId = result.entity_id;
               }
-              if (result.model_id != null) {
+              if (isValidTargetId(result.model_id)) {
                 loadedTargetModelId = result.model_id;
               }
             } else if (result.action === 'build') {
@@ -2618,18 +2621,12 @@
           }
         },
         onAssemblyPreset: function (data) {
-          var reqId = data && data.request_id != null ? data.request_id : null;
-          if (reqId === null || reqId === activeLoadPresetSeq) {
-            pendingLoadPreset = false;
-          }
-          if (reqId !== null && reqId !== editorLoadSeq) {
-            updateActionButtons();
+          var reqId = data && isValidTargetId(data.request_id) ? data.request_id : null;
+          if (!pendingLoadPreset || reqId === null || reqId !== activeLoadPresetSeq || reqId !== editorLoadSeq) {
             return;
           }
-          if (!data) {
-            updateActionButtons();
-            return;
-          }
+          pendingLoadPreset = false;
+          activeLoadPresetSeq = 0;
           if (data.ok && data.assembly) {
             if (data.preset_name && el('asmPreset')) {
               el('asmPreset').value = data.preset_name;
@@ -2642,29 +2639,24 @@
           updateActionButtons();
         },
         onAssemblyLoaded: function (data) {
-          var reqId = data && data.request_id != null ? data.request_id : null;
-          if (reqId === null || reqId === activeLoadAssemblySeq) {
-            pendingLoadAssembly = false;
-          }
-          if (data && data.selection) {
-            updateSelectionState(data.selection);
-          }
-          if (reqId !== null && reqId !== editorLoadSeq) {
-            updateActionButtons();
+          var reqId = data && isValidTargetId(data.request_id) ? data.request_id : null;
+          if (!pendingLoadAssembly || reqId === null || reqId !== activeLoadAssemblySeq || reqId !== editorLoadSeq) {
             return;
           }
-          if (!data) {
-            updateActionButtons();
-            return;
-          }
+          pendingLoadAssembly = false;
+          activeLoadAssemblySeq = 0;
           if (data.ok && data.assembly) {
-            loadedTargetEntityId = data.entity_id != null ? data.entity_id : null;
-            loadedTargetModelId = data.model_id != null ? data.model_id : null;
+            loadedTargetEntityId = isValidTargetId(data.entity_id) ? data.entity_id : null;
+            loadedTargetModelId = isValidTargetId(data.model_id) ? data.model_id : null;
             setAssemblyState(data.assembly);
-            updateSelectionState(selectionState);
+            updateSelectionState(data.selection || selectionState);
             setStatusBadge(el('assemblyStatus'), data.message || 'Assembly loaded from selection.', 'ok');
           } else {
-            updateActionButtons();
+            if (data.selection) {
+              updateSelectionState(data.selection);
+            } else {
+              updateActionButtons();
+            }
             setStatusBadge(el('assemblyStatus'), data.message || 'Could not load selected assembly.', 'err');
           }
         }
@@ -2743,6 +2735,7 @@
           var res = callRuby('load_assembly_preset', JSON.stringify({ preset_name: presetKey, request_id: reqId }));
           if (!res.ok) {
             pendingLoadPreset = false;
+            activeLoadPresetSeq = 0;
             updateActionButtons();
             setStatusBadge(el('assemblyStatus'), res.error, 'err');
           }
@@ -2806,6 +2799,7 @@
           var res = callRuby('load_selected_assembly', JSON.stringify({ request_id: reqId }));
           if (!res.ok) {
             pendingLoadAssembly = false;
+            activeLoadAssemblySeq = 0;
             updateActionButtons();
             setStatusBadge(el('assemblyStatus'), res.error, 'err');
           }
