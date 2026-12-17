@@ -564,9 +564,12 @@ class AssemblyBuilderTest < Minitest::Test
     include Enumerable
 
     attr_reader :faces, :edges, :groups, :instances
+    attr_accessor :clear_behavior
 
-    def initialize(failure_plan = nil)
+    def initialize(failure_plan = nil, model: nil)
       @failure_plan = failure_plan
+      @model = model
+      @clear_behavior = :clear
       @faces = []
       @edges = []
       @groups = []
@@ -618,7 +621,10 @@ class AssemblyBuilderTest < Minitest::Test
     end
 
     def add_group
-      group = TestGroup.new(entities: TestEntities.new(@failure_plan))
+      group = TestGroup.new(
+        entities: TestEntities.new(@failure_plan, model: @model),
+        model: @model
+      )
       @groups << group
       group
     end
@@ -630,6 +636,9 @@ class AssemblyBuilderTest < Minitest::Test
     end
 
     def clear!
+      return false if @clear_behavior == :fail
+      return self if @clear_behavior == :residual
+
       @faces.clear
       @edges.clear
       @groups.clear
@@ -656,7 +665,10 @@ class AssemblyBuilderTest < Minitest::Test
         groups: @groups.dup,
         instances: @instances.dup,
         vertices: @vertices.dup,
-        edge_map: @edge_map.dup
+        edge_map: @edge_map.dup,
+        group_states: @groups.map do |group|
+          [group, group.respond_to?(:snapshot_state) ? group.snapshot_state : nil]
+        end
       }
     end
 
@@ -667,6 +679,11 @@ class AssemblyBuilderTest < Minitest::Test
       @instances = state[:instances]
       @vertices = state[:vertices]
       @edge_map = state[:edge_map]
+      (state[:group_states] || []).each do |group, group_state|
+        next if group_state.nil? || !group.respond_to?(:restore_state)
+
+        group.restore_state(group_state)
+      end
     end
 
     private
@@ -703,10 +720,11 @@ class AssemblyBuilderTest < Minitest::Test
 
   class TestGroup < Sketchup::Group
     attr_accessor :name, :material, :layer, :transformation
-    attr_reader :entities, :dictionaries
+    attr_reader :entities, :dictionaries, :model
 
-    def initialize(valid: true, entities: nil)
+    def initialize(valid: true, entities: nil, model: nil)
       @valid = valid
+      @model = model
       @entities = entities || TestEntities.new
       @dictionaries = {}
       @name = ''
@@ -739,6 +757,39 @@ class AssemblyBuilderTest < Minitest::Test
 
     def erased?
       @erased
+    end
+
+    def snapshot_state
+      {
+        name: @name,
+        material: @material,
+        layer: @layer,
+        transformation: @transformation,
+        dictionaries: deep_copy_value(@dictionaries)
+      }
+    end
+
+    def restore_state(state)
+      @name = state[:name]
+      @material = state[:material]
+      @layer = state[:layer]
+      @transformation = state[:transformation]
+      @dictionaries = deep_copy_value(state[:dictionaries])
+    end
+
+    private
+
+    def deep_copy_value(value)
+      case value
+      when Hash
+        value.each_with_object({}) { |(key, item), copy| copy[key] = deep_copy_value(item) }
+      when Array
+        value.map { |item| deep_copy_value(item) }
+      when String
+        value.dup
+      else
+        value
+      end
     end
   end
 
@@ -957,11 +1008,11 @@ class AssemblyBuilderTest < Minitest::Test
   class TestModel < Sketchup::Model
     attr_reader :active_entities, :definitions, :materials, :layers,
                 :operation_calls, :operations, :failure_plan
-    attr_accessor :selection
+    attr_accessor :selection, :fail_start_operation, :fail_commit_operation
 
     def initialize
       @failure_plan = FailurePlan.new
-      @active_entities = TestEntities.new(@failure_plan)
+      @active_entities = TestEntities.new(@failure_plan, model: self)
       @definitions = TestDefinitionList.new(@failure_plan)
       @materials = TestMaterials.new
       @layers = TestLayers.new
@@ -969,11 +1020,15 @@ class AssemblyBuilderTest < Minitest::Test
       @operation_calls = { start: 0, commit: 0, abort: 0 }
       @operations = []
       @operation_stack = []
+      @fail_start_operation = false
+      @fail_commit_operation = false
     end
 
     def start_operation(name, disable_ui = false)
       @operation_calls[:start] += 1
       @operations << { type: :start, name: name, disable_ui: disable_ui }
+      return false if @fail_start_operation
+
       @operation_stack << capture_model_state
       true
     end
@@ -981,6 +1036,8 @@ class AssemblyBuilderTest < Minitest::Test
     def commit_operation
       @operation_calls[:commit] += 1
       @operations << { type: :commit }
+      return false if @fail_commit_operation
+
       @operation_stack.pop
       true
     end
@@ -1743,6 +1800,269 @@ class AssemblyBuilderTest < Minitest::Test
     assert_equal '2.0', AttributeStore.load_assembly(assembly_result[:group])[:schema_version]
     assert_equal '1.0', AttributeStore.load(group)[:schema_version]
     assert_equal profile.to_h, AttributeStore.load(group)[:profile_spec].to_h
+  end
+
+  # --- M2-T4 audit revisions (B1 / M1 / M2 / M3 / N1) ---------------------
+
+  def test_rebuild_group_rejects_group_owned_by_another_model_before_transaction
+    model_a = TestModel.new
+    model_b = TestModel.new
+    model_a.materials.add('Oak')
+    spec = AssemblySpec.from_hash(
+      AssemblySpec.preset('simple_railing').to_h.merge('material_name' => 'Oak', 'tag_name' => 'OwnedTag')
+    )
+    points = [[0.0, 0.0, 0.0], [2000.0, 0.0, 0.0]]
+    root = AssemblyBuilder.build_from_edges(
+      model_a, edges_for(points, closed: false), spec
+    )[:group]
+    custom_transform = Geom::Transformation.axes(
+      Geom::Point3d.new(1234.0.mm.to_f, 567.0.mm.to_f, 89.0.mm.to_f), X_AXIS, Y_AXIS, Z_AXIS
+    )
+    root.transformation = custom_transform
+    groups_before = root.entities.groups.dup
+    metadata_before = AttributeStore.load_assembly(root)
+    refute_empty groups_before
+    refute_nil metadata_before
+    model_a.reset_operations!
+    model_b.reset_operations!
+
+    error = assert_raises(GeometryError) do
+      AssemblyBuilder.rebuild_group(model_b, root, spec)
+    end
+    assert_match(/model/i, error.message)
+    assert_no_transaction(model_a)
+    assert_no_transaction(model_b)
+    assert_same custom_transform, root.transformation
+    assert_equal groups_before, root.entities.groups
+    assert_equal 'Assembly: Simple Railing', root.name
+    assert_equal 'Oak', root.material.name
+    assert_equal 'OwnedTag', root.layer.name
+    assert_equal metadata_before[:assembly_spec].to_h, AttributeStore.load_assembly(root)[:assembly_spec].to_h
+    assert_path_points_close(points, AttributeStore.load_assembly(root)[:path_points_mm])
+  end
+
+  def test_rebuild_group_clear_failure_and_residual_entities_abort_and_preserve_state
+    [:fail, :residual].each do |clear_behavior|
+      model = TestModel.new
+      model.materials.add('Oak')
+      initial_spec = AssemblySpec.from_hash(
+        AssemblySpec.preset('simple_railing').to_h.merge('material_name' => 'Oak', 'tag_name' => 'OldTag')
+      )
+      points = [[0.0, 0.0, 0.0], [2000.0, 0.0, 0.0]]
+      root = AssemblyBuilder.build_from_edges(
+        model, edges_for(points, closed: false), initial_spec
+      )[:group]
+      transform = Geom::Transformation.axes(
+        Geom::Point3d.new(10.0.mm.to_f, 20.0.mm.to_f, 0.0), X_AXIS, Y_AXIS, Z_AXIS
+      )
+      root.transformation = transform
+      old_groups = root.entities.groups.dup
+      old_faces = total_faces(root.entities)
+      old_name = root.name
+      old_metadata = AttributeStore.load_assembly(root)
+      refute_empty old_groups
+      model.reset_operations!
+      root.entities.clear_behavior = clear_behavior
+
+      new_spec = AssemblySpec.preset('fence_panel')
+      error = assert_raises(GeometryError) do
+        AssemblyBuilder.rebuild_group(model, root, new_spec)
+      end
+      assert_match(/clear/i, error.message, "clear_behavior=#{clear_behavior}")
+      assert_equal 1, model.operation_calls[:start], "clear_behavior=#{clear_behavior}"
+      assert_equal 0, model.operation_calls[:commit], "clear_behavior=#{clear_behavior}"
+      assert_equal 1, model.operation_calls[:abort], "clear_behavior=#{clear_behavior}"
+      assert_equal 0, model.definitions.purge_calls
+      assert_same transform, root.transformation
+      assert_equal old_groups, root.entities.groups
+      assert_equal old_faces, total_faces(root.entities)
+      assert_equal old_name, root.name
+      assert_equal 'Oak', root.material.name
+      assert_equal 'OldTag', root.layer.name
+      assert_equal old_metadata[:assembly_spec].to_h, AttributeStore.load_assembly(root)[:assembly_spec].to_h
+      assert_path_points_close(points, AttributeStore.load_assembly(root)[:path_points_mm])
+      root.entities.clear_behavior = :clear
+    end
+  end
+
+  def test_preflight_rejects_path_vertices_too_close_for_v2_storage_before_transaction
+    model = TestModel.new
+    spec = AssemblySpec.new(
+      assembly_name: 'Component Only',
+      component_members: [
+        ComponentMemberSpec.new(
+          member_name: 'Post',
+          source_type: 'parametric_box',
+          width_mm: 60.0,
+          depth_mm: 60.0,
+          height_mm: 1000.0,
+          spacing_mode: 'max_spacing',
+          spacing_mm: 1500.0
+        )
+      ]
+    )
+
+    closed_path = path_data_for(
+      [[0.0, 0.0, 0.0], [1000.0, 0.0, 0.0], [1000.0, 1000.0, 0.0], [0.0, 0.028, 0.0]],
+      closed: true
+    )
+    error = assert_raises(GeometryError) do
+      AssemblyBuilder.build_from_path(model, closed_path, spec)
+    end
+    assert_match(/too close/i, error.message)
+    assert_no_transaction(model)
+    assert_empty model.active_entities.groups
+    assert_equal 0, model.definitions.size
+
+    open_path = path_data_for([[0.0, 0.0, 0.0], [0.028, 0.0, 0.0]], closed: false)
+    error = assert_raises(GeometryError) do
+      AssemblyBuilder.build_from_path(model, open_path, spec)
+    end
+    assert_match(/too close/i, error.message)
+    assert_no_transaction(model)
+    assert_empty model.active_entities.groups
+    assert_equal 0, model.definitions.size
+  end
+
+  def test_preflight_validates_zero_station_enabled_components_before_transaction
+    model = TestModel.new
+    points = [[0.0, 0.0, 0.0], [2000.0, 0.0, 0.0]]
+    edges = edges_for(points, closed: false)
+
+    missing_definition_spec = AssemblySpec.new(
+      assembly_name: 'Zero Station Missing Definition',
+      profile_members: [ProfileMemberSpec.new(member_name: 'Rail')],
+      component_members: [
+        ComponentMemberSpec.new(
+          member_name: 'Ghost Post',
+          source_type: 'definition',
+          definition_name: 'Missing',
+          spacing_mode: 'corners_only',
+          place_at_start: false,
+          place_at_end: false,
+          place_at_corners: false
+        )
+      ]
+    )
+    error = assert_raises(GeometryError) do
+      AssemblyBuilder.build_from_edges(model, edges, missing_definition_spec)
+    end
+    assert_match(/Missing/, error.message)
+    assert_no_transaction(model)
+    assert_empty model.active_entities.groups
+
+    tiny_box_spec = AssemblySpec.new(
+      assembly_name: 'Zero Station Tiny Box',
+      profile_members: [ProfileMemberSpec.new(member_name: 'Rail')],
+      component_members: [
+        ComponentMemberSpec.new(
+          member_name: 'Ghost Box',
+          source_type: 'parametric_box',
+          width_mm: 0.01,
+          spacing_mode: 'corners_only',
+          place_at_start: false,
+          place_at_end: false,
+          place_at_corners: false
+        )
+      ]
+    )
+    error = assert_raises(GeometryError) do
+      AssemblyBuilder.build_from_edges(model, edges, tiny_box_spec)
+    end
+    assert_match(/tolerance/i, error.message)
+    assert_no_transaction(model)
+    assert_empty model.active_entities.groups
+    assert_equal 0, model.definitions.size
+  end
+
+  def test_start_operation_failure_raises_without_abort_or_mutation
+    model = TestModel.new
+    model.fail_start_operation = true
+    spec = AssemblySpec.preset('simple_railing')
+    edges = edges_for([[0.0, 0.0, 0.0], [2000.0, 0.0, 0.0]], closed: false)
+
+    error = assert_raises(GeometryError) { AssemblyBuilder.build_from_edges(model, edges, spec) }
+    assert_match(/start operation/i, error.message)
+    assert_equal 1, model.operation_calls[:start]
+    assert_equal 0, model.operation_calls[:commit]
+    assert_equal 0, model.operation_calls[:abort]
+    assert_equal 0, model.definitions.purge_calls
+    assert_empty model.active_entities.groups
+    assert_equal 0, model.definitions.size
+  end
+
+  def test_commit_operation_failure_on_build_aborts_and_restores_model
+    model = TestModel.new
+    model.fail_commit_operation = true
+    spec = AssemblySpec.new(
+      assembly_name: 'Commit Fail Build',
+      material_name: 'Steel',
+      tag_name: 'BuildTag',
+      component_members: [
+        ComponentMemberSpec.new(
+          member_name: 'Post',
+          source_type: 'parametric_box',
+          width_mm: 60.0,
+          depth_mm: 60.0,
+          height_mm: 1000.0
+        )
+      ]
+    )
+    edges = edges_for([[0.0, 0.0, 0.0], [2000.0, 0.0, 0.0]], closed: false)
+
+    error = assert_raises(GeometryError) { AssemblyBuilder.build_from_edges(model, edges, spec) }
+    assert_match(/commit operation/i, error.message)
+    assert_equal 1, model.operation_calls[:start]
+    assert_equal 1, model.operation_calls[:commit]
+    assert_equal 1, model.operation_calls[:abort]
+    assert_equal 0, model.definitions.purge_calls
+    assert_empty model.active_entities.groups
+    assert_equal 0, model.definitions.size
+    assert_empty model.layers.add_calls
+    assert_equal 0, model.layers.size
+  end
+
+  def test_commit_operation_failure_on_rebuild_restores_root_and_children
+    model = TestModel.new
+    model.materials.add('Oak')
+    initial_spec = AssemblySpec.from_hash(
+      AssemblySpec.preset('simple_railing').to_h.merge('material_name' => 'Oak', 'tag_name' => 'OldTag')
+    )
+    points = [[0.0, 0.0, 0.0], [2000.0, 0.0, 0.0]]
+    root = AssemblyBuilder.build_from_edges(
+      model, edges_for(points, closed: false), initial_spec
+    )[:group]
+    transform = Geom::Transformation.axes(
+      Geom::Point3d.new(50.0.mm.to_f, 25.0.mm.to_f, 0.0), X_AXIS, Y_AXIS, Z_AXIS
+    )
+    root.transformation = transform
+    old_groups = root.entities.groups.dup
+    old_faces = total_faces(root.entities)
+    old_name = root.name
+    old_metadata = AttributeStore.load_assembly(root)
+    model.reset_operations!
+    model.fail_commit_operation = true
+
+    new_spec = AssemblySpec.from_hash(
+      AssemblySpec.preset('fence_panel').to_h.merge('assembly_name' => 'Fence Rebuilt', 'material_name' => 'Oak')
+    )
+    error = assert_raises(GeometryError) do
+      AssemblyBuilder.rebuild_group(model, root, new_spec)
+    end
+    assert_match(/commit operation/i, error.message)
+    assert_equal 1, model.operation_calls[:start]
+    assert_equal 1, model.operation_calls[:commit]
+    assert_equal 1, model.operation_calls[:abort]
+    assert_equal 0, model.definitions.purge_calls
+    assert_same root, model.active_entities.groups.first
+    assert_same transform, root.transformation
+    assert_equal old_groups, root.entities.groups
+    assert_equal old_faces, total_faces(root.entities)
+    assert_equal old_name, root.name
+    assert_equal 'Oak', root.material.name
+    assert_equal 'OldTag', root.layer.name
+    assert_equal old_metadata[:assembly_spec].to_h, AttributeStore.load_assembly(root)[:assembly_spec].to_h
+    assert_path_points_close(points, AttributeStore.load_assembly(root)[:path_points_mm])
   end
 
   private

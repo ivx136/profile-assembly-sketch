@@ -56,7 +56,7 @@ module DevName
 
           def rebuild_group(model, group, assembly_spec = nil)
             validate_model!(model)
-            validate_group!(group)
+            validate_group!(model, group)
 
             loaded = Schema::AttributeStore.load_assembly(group)
             raise Geometry::GeometryError, 'Group does not contain valid assembly metadata.' if loaded.nil?
@@ -87,10 +87,13 @@ module DevName
             raise Geometry::GeometryError, 'Expected a Sketchup::Model.'
           end
 
-          def validate_group!(group)
-            return if group.is_a?(Sketchup::Group) && group.valid?
+          def validate_group!(model, group)
+            unless group.is_a?(Sketchup::Group) && group.valid?
+              raise Geometry::GeometryError, 'Expected a valid Sketchup::Group.'
+            end
+            return unless group.respond_to?(:model)
 
-            raise Geometry::GeometryError, 'Expected a valid Sketchup::Group.'
+            raise Geometry::GeometryError, 'Group belongs to a different model.' unless group.model == model
           end
 
           def validate_assembly_spec!(assembly_spec)
@@ -108,10 +111,29 @@ module DevName
           end
 
           def preflight_plans(model, path_data, assembly_spec)
+            validate_path_storage!(path_data)
             profile_plans = preflight_profile_plans(path_data, assembly_spec)
             component_plans, stations_by_member = preflight_component_plans(model, path_data, assembly_spec)
             span_plans = preflight_span_plans(path_data, assembly_spec, stations_by_member)
             { profiles: profile_plans, components: component_plans, spans: span_plans }
+          end
+
+          def validate_path_storage!(path_data)
+            points = path_data.points
+            unless points.is_a?(Array) && points.all? { |point| finite_point?(point) }
+              raise Geometry::GeometryError, 'Path requires finite Point3d coordinates.'
+            end
+
+            points_mm = points.map do |point|
+              [point.x.to_mm.round(6), point.y.to_mm.round(6), point.z.to_mm.round(6)]
+            end
+            return if Schema::AttributeStore.send(:valid_path_points_mm_v2?, points_mm, closed: path_data.closed)
+
+            raise Geometry::GeometryError, 'Path vertices are too close to store distinctly.'
+          end
+
+          def finite_point?(point)
+            point.is_a?(Geom::Point3d) && [point.x, point.y, point.z].all? { |value| value.to_f.finite? }
           end
 
           def preflight_profile_plans(path_data, assembly_spec)
@@ -156,9 +178,9 @@ module DevName
 
               stations = Geometry::PathSampler.sample_stations(path_data, member)
               stations_by_member[member.member_name] = stations
+              preflight_component!(model, member)
               next if stations.empty?
 
-              preflight_component!(model, member)
               { member: member, stations: stations }
             end
             [plans, stations_by_member]
@@ -356,11 +378,27 @@ module DevName
           def clear_group_entities!(group)
             entities = group.entities
             if entities.respond_to?(:clear!)
-              entities.clear!
+              cleared = entities.clear!
+              raise Geometry::GeometryError, 'Could not clear group entities.' unless cleared
             elsif entities.respond_to?(:erase_entities)
               entities.erase_entities(entities.to_a)
             else
               raise Geometry::GeometryError, 'Group entities cannot be cleared.'
+            end
+            return if entities_empty?(entities)
+
+            raise Geometry::GeometryError, 'Could not clear group entities.'
+          end
+
+          def entities_empty?(entities)
+            if entities.respond_to?(:empty?)
+              entities.empty?
+            elsif entities.respond_to?(:to_a)
+              entities.to_a.empty?
+            elsif entities.respond_to?(:size)
+              entities.size.zero?
+            else
+              false
             end
           end
 
