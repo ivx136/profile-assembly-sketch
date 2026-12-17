@@ -15,11 +15,15 @@ module DevName
         # Raised for invalid operations or corrupt preset library data.
         class LibraryError < StandardError; end
 
+        # Internal marker for scanner-skippable corrupt/symlink preset records.
+        class CorruptPresetError < LibraryError; end
+
         # Cross-platform local preset store for single profiles and assemblies.
         # Records are validated through ProfileSpec/AssemblySpec and written
         # atomically inside per-kind directories under base_dir.
         class PresetStore
           LibraryError = Library::LibraryError
+          CorruptPresetError = Library::CorruptPresetError
 
           LIBRARY_VERSION = '1.0'
           VALID_KINDS = %w[profile assembly].freeze
@@ -285,6 +289,7 @@ module DevName
 
           def normalize_output_path(path)
             expanded = normalize_path_argument(path, 'Output path')
+            validate_directory_chain!(File.dirname(expanded))
             begin
               stat = File.lstat(expanded)
             rescue Errno::ENOENT
@@ -302,7 +307,9 @@ module DevName
           end
 
           def normalize_input_path(path)
-            normalize_path_argument(path, 'Input path')
+            expanded = normalize_path_argument(path, 'Input path')
+            validate_directory_chain!(File.dirname(expanded))
+            expanded
           end
 
           def normalize_path_argument(path, label)
@@ -507,15 +514,17 @@ module DevName
               File.lstat(path)
             rescue Errno::ENOENT
               return nil if allow_missing
-              raise LibraryError, "Preset file not found: #{path}"
+              raise CorruptPresetError, "Preset file not found: #{path}"
             rescue SystemCallError, IOError => e
               raise LibraryError, "Unable to inspect preset file: #{e.message}"
             end
-            raise LibraryError, 'Preset file must not be a symlink.' if stat.symlink?
-            raise LibraryError, 'Preset path must be a regular file.' unless stat.file?
+            raise CorruptPresetError, 'Preset file must not be a symlink.' if stat.symlink?
+            raise CorruptPresetError, 'Preset path must be a regular file.' unless stat.file?
 
             real = begin
               File.realpath(path)
+            rescue Errno::ENOENT
+              raise CorruptPresetError, "Preset file not found: #{path}"
             rescue SystemCallError, IOError => e
               raise LibraryError, "Unable to resolve preset file: #{e.message}"
             end
@@ -602,7 +611,7 @@ module DevName
           end
 
           def empty_index
-            { names: {}, ids: {}, ids_lower: {} }
+            { names: {}, ids: {}, ids_lower: {}, next_suffix_by_base: {} }
           end
 
           def build_index_from_records(records)
@@ -658,7 +667,7 @@ module DevName
               path = File.join(dir, entry)
               begin
                 records << parse_record_file(kind, id, path, dir)
-              rescue LibraryError, SystemCallError
+              rescue CorruptPresetError
                 next
               end
             end
@@ -667,12 +676,20 @@ module DevName
           def parse_record_file(kind, expected_id, path, dir)
             validate_existing_preset_file!(path, dir, allow_missing: false)
             content = read_limited_file(path, MAX_RECORD_BYTES, label: "Preset file '#{expected_id}'")
-            parsed = JSON.parse(content)
-            validate_record_payload!(kind, expected_id, parsed)
-          rescue LibraryError
+            parsed = begin
+              JSON.parse(content)
+            rescue JSON::ParserError, EncodingError => e
+              raise CorruptPresetError, "Corrupt preset file '#{expected_id}': #{e.message}"
+            end
+            validate_record_payload_as_corrupt!(kind, expected_id, parsed)
+          end
+
+          def validate_record_payload_as_corrupt!(kind, expected_id, payload)
+            validate_record_payload!(kind, expected_id, payload)
+          rescue CorruptPresetError
             raise
-          rescue JSON::ParserError, EncodingError => e
-            raise LibraryError, "Corrupt preset file '#{expected_id}': #{e.message}"
+          rescue LibraryError => e
+            raise CorruptPresetError, "Corrupt preset file '#{expected_id}': #{e.message}"
           end
 
           def validate_record_payload!(kind, expected_id, payload)
@@ -796,7 +813,7 @@ module DevName
           end
 
           def next_available_name(original, index)
-            number = 2
+            number = index[:next_suffix_by_base][original] || 2
             loop do
               suffix = " (#{number})"
               base = original
@@ -804,9 +821,12 @@ module DevName
                 base = base[0, MAX_NAME_LENGTH - suffix.length].to_s.rstrip
               end
               candidate = "#{base}#{suffix}"
-              return candidate unless index[:names].key?(candidate)
-
-              number += 1
+              if index[:names].key?(candidate)
+                number += 1
+                next
+              end
+              index[:next_suffix_by_base][original] = number + 1
+              return candidate
             end
           end
 
@@ -822,13 +842,37 @@ module DevName
             explicit_name = entry.key?('name') ? entry['name'] : entry[:name]
             raise LibraryError, 'Preset spec must be an object.' unless raw_spec.is_a?(Hash)
 
-            spec = coerce_spec(kind, raw_spec)
-            name = if explicit_name.nil?
-                     derive_name(kind, spec)
-                   else
-                     normalize_name(explicit_name)
-                   end
+            if explicit_name.nil?
+              validate_raw_derived_name!(kind, raw_spec)
+              spec = coerce_spec(kind, raw_spec)
+              name = derive_name(kind, spec)
+            else
+              name = normalize_name(explicit_name)
+              spec = coerce_spec(kind, raw_spec)
+            end
             [name, spec]
+          end
+
+          def validate_raw_derived_name!(kind, raw_spec)
+            key_name = kind == 'profile' ? 'profile_name' : 'assembly_name'
+            raw_spec.each do |key, value|
+              next unless key.is_a?(String) || key.is_a?(Symbol)
+              next unless key.to_s == key_name
+              next unless value.is_a?(String)
+
+              candidate = value.dup
+              if candidate.encoding == Encoding::BINARY
+                candidate = candidate.force_encoding(Encoding::UTF_8)
+              end
+              next unless candidate.valid_encoding?
+
+              candidate = candidate.encode(Encoding::UTF_8) unless candidate.encoding == Encoding::UTF_8
+              if candidate.match?(/[\x00-\x1f\x7f]/)
+                raise LibraryError, 'Preset name must not contain control characters.'
+              end
+            rescue EncodingError
+              next
+            end
           end
 
           def derive_name(kind, spec)
@@ -849,31 +893,33 @@ module DevName
             lstat = begin
               File.lstat(path)
             rescue Errno::ENOENT
-              raise LibraryError, "#{label} not found: #{path}"
+              raise CorruptPresetError, "#{label} not found: #{path}"
             rescue SystemCallError, IOError => e
               raise LibraryError, "Unable to inspect #{label}: #{e.message}"
             end
-            raise LibraryError, "#{label} must not be a symlink." if lstat.symlink?
-            raise LibraryError, "#{label} must be a regular file." unless lstat.file?
+            raise CorruptPresetError, "#{label} must not be a symlink." if lstat.symlink?
+            raise CorruptPresetError, "#{label} must be a regular file." unless lstat.file?
 
             begin
               File.open(path, 'rb') do |file|
                 stat = file.stat
-                raise LibraryError, "#{label} must be a regular file." unless stat.file?
+                raise CorruptPresetError, "#{label} must be a regular file." unless stat.file?
                 if stat.size > limit
-                  raise LibraryError, "#{label} exceeds maximum size of #{limit} bytes."
+                  raise CorruptPresetError, "#{label} exceeds maximum size of #{limit} bytes."
                 end
 
                 data = file.read(limit + 1) || ''
                 if data.bytesize > limit
-                  raise LibraryError, "#{label} exceeds maximum size of #{limit} bytes."
+                  raise CorruptPresetError, "#{label} exceeds maximum size of #{limit} bytes."
                 end
 
                 content = data.force_encoding(Encoding::UTF_8)
-                raise LibraryError, "#{label} is not valid UTF-8." unless content.valid_encoding?
+                raise CorruptPresetError, "#{label} is not valid UTF-8." unless content.valid_encoding?
 
                 content
               end
+            rescue CorruptPresetError
+              raise
             rescue LibraryError
               raise
             rescue SystemCallError, IOError => e

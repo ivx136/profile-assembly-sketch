@@ -531,6 +531,30 @@ class PresetStoreTest < Minitest::Test
     assert_equal saved[:id], @store.get('profile', 'case-name')[:id]
   end
 
+  def test_identifier_resolution_propagates_read_io_errors
+    first = @store.save('profile', 'Alpha', profile_spec)
+    second = @store.save('profile', 'alpha', profile_spec)
+    blocked = File.join(kind_dir('profile'), 'alpha.json')
+    original_open = File.method(:open)
+    failing_open = lambda do |path, *args, **kwargs, &block|
+      if File.expand_path(path.to_s) == blocked
+        raise Errno::EACCES, "injected read failure for #{path}"
+      end
+
+      original_open.call(path, *args, **kwargs, &block)
+    end
+
+    stub_singleton_method(File, :open, failing_open) do
+      assert_raises(LibraryError) { @store.get('profile', 'alpha') }
+      assert_raises(LibraryError) { @store.delete('profile', 'alpha') }
+    end
+
+    assert_equal 2, @store.list('profile').size
+    listed_ids = @store.list('profile').map { |record| record[:id] }.sort
+    assert_equal [first[:id], second[:id]].sort, listed_ids
+    assert_equal second[:id], @store.get('profile', second[:id])[:id]
+  end
+
   def test_containment_rejects_symlinks_and_junctions
     outside = make_outside_dir
     outside_record = File.join(outside, 'escaped.json')
@@ -594,6 +618,27 @@ class PresetStoreTest < Minitest::Test
     create_preset_link(target_dir: outside, target_file: export_target, link: linked_export)
     assert_raises(LibraryError) { @store.export_bundle(linked_export) }
     assert_equal 'ORIGINAL', File.read(export_target)
+  end
+
+  def test_import_and_export_reject_symlink_parent_directories
+    outside = make_outside_dir
+    actual_bundle = File.join(outside, 'bundle.json')
+    File.write(
+      actual_bundle,
+      JSON.generate('library_version' => '1.0', 'profiles' => [], 'assemblies' => [])
+    )
+    linked_parent = File.join(@tmpdir, 'linked-parent')
+    create_directory_link(outside, linked_parent)
+
+    assert_raises(LibraryError) do
+      @store.import_bundle(File.join(linked_parent, 'bundle.json'))
+    end
+    export_target = File.join(outside, 'exported_from_linked_parent.json')
+    assert_raises(LibraryError) do
+      @store.export_bundle(File.join(linked_parent, 'exported_from_linked_parent.json'))
+    end
+    refute File.exist?(export_target)
+    assert File.exist?(actual_bundle)
   end
 
   def test_save_rejects_records_exceeding_max_record_bytes
@@ -663,6 +708,33 @@ class PresetStoreTest < Minitest::Test
       end
     end
     assert_equal 11, requested_length
+  end
+
+  def test_import_bundle_propagates_io_errors_during_index_build
+    @store.save('profile', 'Alpha', profile_spec)
+    bundle_path = File.join(@tmpdir, 'alpha_bundle.json')
+    File.write(
+      bundle_path,
+      JSON.generate(
+        'library_version' => '1.0',
+        'profiles' => [{ 'name' => 'Alpha', 'spec' => profile_spec.to_h }],
+        'assemblies' => []
+      )
+    )
+    blocked = File.join(kind_dir('profile'), 'alpha.json')
+    original_open = File.method(:open)
+    failing_open = lambda do |path, *args, **kwargs, &block|
+      if File.expand_path(path.to_s) == blocked
+        raise IOError, "injected index I/O failure for #{path}"
+      end
+
+      original_open.call(path, *args, **kwargs, &block)
+    end
+
+    stub_singleton_method(File, :open, failing_open) do
+      assert_raises(LibraryError) { @store.import_bundle(bundle_path, on_conflict: 'skip') }
+    end
+    assert_equal 1, @store.list('profile').size
   end
 
   def test_import_bundle_records_io_failures_in_summary
@@ -737,6 +809,22 @@ class PresetStoreTest < Minitest::Test
     assert_equal 0, derived_summary[:imported]
     assert_equal 1, derived_summary[:errors].size
     assert_empty @store.list('assembly')
+
+    derived_profile_bundle = File.join(@tmpdir, 'nul_profile_derived.json')
+    bad_profile_hash = profile_spec(width_mm: 99.0).to_h.merge('profile_name' => "Rail\0")
+    File.write(
+      derived_profile_bundle,
+      JSON.generate(
+        'library_version' => '1.0',
+        'profiles' => [{ 'spec' => bad_profile_hash }],
+        'assemblies' => []
+      )
+    )
+    profile_summary = @store.import_bundle(derived_profile_bundle, on_conflict: 'overwrite')
+    assert_equal 0, profile_summary[:imported]
+    assert_equal 0, profile_summary[:overwritten]
+    assert_equal 1, profile_summary[:errors].size
+    assert_equal 40.0, @store.get('profile', 'Rail')[:spec].width_mm
   end
 
   def test_import_index_updates_for_duplicates_within_same_bundle
@@ -747,7 +835,8 @@ class PresetStoreTest < Minitest::Test
         'library_version' => '1.0',
         'profiles' => [
           { 'name' => 'Dup', 'spec' => profile_spec(name: 'Dup', width_mm: 10.0).to_h },
-          { 'name' => 'Dup', 'spec' => profile_spec(name: 'Dup', width_mm: 20.0).to_h }
+          { 'name' => 'Dup', 'spec' => profile_spec(name: 'Dup', width_mm: 20.0).to_h },
+          { 'name' => 'Dup', 'spec' => profile_spec(name: 'Dup', width_mm: 30.0).to_h }
         ],
         'assemblies' => []
       )
@@ -755,10 +844,12 @@ class PresetStoreTest < Minitest::Test
 
     summary = @store.import_bundle(bundle_path, on_conflict: 'rename')
     assert_equal 1, summary[:imported]
-    assert_equal 1, summary[:renamed]
-    assert_equal ['Dup', 'Dup (2)'], @store.list('profile').map { |record| record[:name] }.sort
+    assert_equal 2, summary[:renamed]
+    assert_equal ['Dup', 'Dup (2)', 'Dup (3)'],
+                 @store.list('profile').map { |record| record[:name] }.sort
     assert_equal 10.0, @store.get('profile', 'Dup')[:spec].width_mm
     assert_equal 20.0, @store.get('profile', 'Dup (2)')[:spec].width_mm
+    assert_equal 30.0, @store.get('profile', 'Dup (3)')[:spec].width_mm
   end
 
   def test_kind_directories_use_profiles_and_assemblies
