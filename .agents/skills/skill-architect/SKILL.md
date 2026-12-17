@@ -13,12 +13,13 @@ Skill dasar yang selalu dirujuk (jangan pernah diduplikasi isinya):
 - `.agents/skills/sketchup-ew-compliance/SKILL.md`
 
 ## Aturan Wajib (Do)
-1. **Audit Sebelum Buat**: Sebelum menyusun `SPEC.md` atau `.tmp/handoff.md` untuk fitur/milestone baru, scan semua folder di `.agents/skills/`. Jika domain sudah tercakup, gunakan atau perbarui skill yang ada.
-2. **Kriteria Skill Baru**: Hanya buat skill baru untuk domain teknis besar dan berulang (mis. `sketchup-assembly-engine`, `sketchup-interactive-tool`, `sketchup-htmldialog-bridge`, `sketchup-rbz-release`, atau QA khusus).
-3. **Riset & Verifikasi Dulu**: Sebelum menulis skill baru, wajib baca `SPEC.md`, `LESSONS.md`, `DECISIONS.md`, dan struktur `src/`, serta verifikasi API resmi SketchUp Ruby API (bila tool pencarian tersedia) agar seluruh aturan faktual.
-4. **Format Anti-Bloat**: Setiap `SKILL.md` baru wajib **<= 100 baris**, spesifik SketchUp Desktop Ruby 3.2, cukup merujuk `sketchup-ruby-api-guard` dan `sketchup-ew-compliance` tanpa menyalin ulang, dan wajib memuat 4 bagian: `Scope`, `Aturan Wajib (Do)`, `Jebakan & Larangan (Don't)`, dan `Checklist Verifikasi`.
-5. **Wajib Masuk Handoff**: Cantumkan path semua `SKILL.md` yang relevan pada bagian header brief tugas / `.tmp/handoff.md` agar `pi` dan `codex` pasti membacanya sebelum menulis atau mengaudit kode.
-6. **Promosi dari `LESSONS.md`**: Pada fase Compound, jika ada pelajaran di `LESSONS.md` yang terbukti permanen untuk suatu domain, pindahkan aturan tersebut ke `SKILL.md` domain terkait lalu pangkas dari `LESSONS.md` agar `LESSONS.md` tetap **< 80 baris**.
+1. **Audit Lokal & Global Sebelum Buat**: Sebelum menyusun `SPEC.md`, brief tugas, implementasi, atau code review, Agy, Codex, dan Pi wajib memindai skill relevan di proyek (`.agents/skills/`) dan global (`~/.agents/skills/`). Jika domain sudah tercakup, langsung pakai atau perbarui skill yang ada.
+2. **Gunakan `find-skills` & Install di Proyek (Bukan Global)**: Jika Agy, Codex, atau Pi memasuki domain/pola baru yang belum tercakup optimal (mis. UI/SVG, Ruby testing, QA review, packaging, workflow), ikuti `~/.agents/skills/find-skills/SKILL.md` (`npx skills find <query>`). Bila menemukan skill yang cocok dan lolos verifikasi kualitas (sumber tepercaya, tidak bertentangan dengan SketchUp Desktop Ruby 3.2, tidak duplikat), pasang **di proyek ini** dengan `npx skills add <owner/repo@skill> -y` (**tanpa `-g`** — jangan install di global; worker worktree cukup melaporkan kandidat ke Agy agar dipasang bersih di `main`).
+3. **Kriteria Skill Lokal Baru**: Hanya buat skill lokal baru di `.agents/skills/` untuk domain teknis proyek yang besar dan berulang (mis. `sketchup-assembly-engine`, `sketchup-interactive-tool`, `sketchup-htmldialog-bridge`, `sketchup-rbz-release`, atau QA khusus).
+4. **Riset & Verifikasi Dulu**: Sebelum menulis skill baru, wajib baca `SPEC.md`, `LESSONS.md`, `DECISIONS.md`, dan struktur `src/`, serta verifikasi API resmi SketchUp Ruby API (bila tool pencarian tersedia) agar seluruh aturan faktual.
+5. **Format Anti-Bloat**: Setiap `SKILL.md` lokal baru wajib **<= 100 baris**, spesifik SketchUp Desktop Ruby 3.2, cukup merujuk `sketchup-ruby-api-guard` dan `sketchup-ew-compliance` tanpa menyalin ulang, dan wajib memuat 4 bagian: `Scope`, `Aturan Wajib (Do)`, `Jebakan & Larangan (Don't)`, dan `Checklist Verifikasi`.
+6. **Wajib Masuk Handoff**: Cantumkan path semua `SKILL.md` yang relevan (lokal maupun global yang dipakai) pada bagian header brief tugas / `.tmp/handoff.md` agar `pi` dan `codex` pasti membacanya sebelum menulis atau mengaudit kode.
+7. **Promosi dari `LESSONS.md`**: Pada fase Compound, jika ada pelajaran di `LESSONS.md` yang terbukti permanen untuk suatu domain, pindahkan aturan tersebut ke `SKILL.md` domain terkait lalu pangkas dari `LESSONS.md` agar `LESSONS.md` tetap **< 80 baris**.
 
 ## Jebakan & Larangan (Don't)
 - **Dilarang** membuat skill baru untuk satu ticket kecil atau tugas sekali pakai.

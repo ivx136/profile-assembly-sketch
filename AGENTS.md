@@ -8,10 +8,12 @@
 6. Satuan internal SketchUp adalah Inci. Selalu lakukan konversi eksplisit (`.mm`, `.m`, `.to_mm`).
 7. Tugas dianggap selesai hanya jika `bundle exec rubocop -c .rubocop.yml src/` (dan `tests/unit/*_test.rb`) lulus dengan 0 offense / 0 failure.
 8. Sebelum mulai menulis atau mengaudit kode, wajib baca seluruh `SKILL.md` yang tercantum di brief tugas (atau `.tmp/handoff-<ticket>.md` / `.tmp/handoff.md`) bersama `LESSONS.md` dan `DECISIONS.md`.
-9. **Orkestrasi Live Native T3 Code (`t3-code` MCP) & Isolasi Worktree**:
-   - **Jalur Utama**: Gunakan MCP bawaan `t3-code` secara live (bukan membuat skrip headless baru di `scripts/`):
-     - **Pola 1 (Default — Delegasi Paralel Atomik)**: `delegate_task` dengan `isolation: "worktree"`.
-     - **Pola 2 (Kolaborasi 3 Thread Persisten di Sidebar)**: `t3_thread_launch` (`workspaceStrategy: { type: "worktree", ... }`) + `t3_thread_send` + `t3_thread_read` / `t3_thread_wait`.
+9. **Continuous Improvement & Skill Discovery (`find-skills`) untuk Agy, Codex & Pi**:
+   - **Agy, Codex, dan Pi** wajib proaktif memeriksa dan **memakai** seluruh skill relevan yang tersedia baik di **proyek (`.agents/skills/`)** (termasuk `sketchup-ruby-api-guard`, `sketchup-ew-compliance`, `sketchup-assembly-engine`, `sketchup-review-extension`, `code-review-and-quality`, `requesting-code-review`, `receiving-code-review`, `sketchup-htmldialog-bridge`, `sketchup-create-toolbar-icon`) maupun di **global (`~/.agents/skills/`)** (seperti `find-skills`, `ai-first-engineering`, dll.), selama tidak bertentangan dengan aturan SketchUp Desktop Ruby 3.2.
+   - **Penemuan Skill Proaktif**: Saat memasuki domain/masalah baru atau butuh peningkatan kualitas engineering/review/testing, Agy, Codex, dan Pi didorong memakai skill global `find-skills` (`~/.agents/skills/find-skills/SKILL.md` — `npx skills find <query>`) untuk menemukan skill ekosistem yang sesuai dan terkurasi (sumber tepercaya, tidak duplikat, kompatibel SketchUp Ruby 3.2).
+   - **Wajib Install Lokal di Proyek (Bukan Global)**: Setiap skill baru yang cocok wajib dipasang **di proyek ini** (`npx skills add <owner/repo@skill> -y`, **TANPA flag `-g`**) agar tersimpan di `.agents/skills/` proyek (bukan global). Untuk worker worktree (`codex`/`pi`), laporkan rekomendasi skill baru ke Agy agar dipasang bersih di `main` (atau install lokal di proyek tanpa menyentuh file terlarang).
+10. **Orkestrasi Live Native T3 Code (`t3-code` MCP) & Isolasi Worktree**:
+   - **Jalur Utama**: Gunakan MCP bawaan `t3-code` secara live dengan **thread baru langsung di sidebar** (`t3_thread_launch` + `workspaceStrategy: { type: "worktree", ... }` + `t3_thread_send` + `t3_thread_read`/`t3_thread_wait`) agar setiap worker & reviewer tampil transparan di sidebar T3 Code (jangan membuat skrip headless baru di `scripts/`, dan hindari subagent child `delegate_task` tersembunyi kecuali diminta khusus).
    - **Spesifikasi Default Worker (Terkunci)**:
      - **Agy (`antigravity`, local `main`)**: satu-satunya Orchestrator dan pemegang kendali `src/dev_profile_assembly/main.rb`, `TASKS.md`, `LESSONS.md`, `DECISIONS.md`, `tests/sketchup_smoke/run_all.rb`, serta verifikasi live **SketchUp Desktop MCP**.
      - **Codex (`codex`, `gpt-6.3-astra`, worktree)**: `reasoningEffort: "xhigh"` untuk `[CODEX-3D]`, `reasoningEffort: "high"` untuk QA/Review.

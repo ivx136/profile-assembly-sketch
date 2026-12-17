@@ -1,0 +1,40 @@
+{
+  "skills": {
+    "code-review-and-quality": {
+      "commit": "57d90c8b288b6d87787e6451f24af6e095ef4488",
+      "computedHash": "d194f30f7805e809def17a0160bf0728a38dcf4e72aaca42a03b9c0bcebe0296",
+      "skillPath": "skills/code-review-and-quality/SKILL.md",
+      "source": "addyosmani/agent-skills",
+      "sourceType": "github"
+    },
+    "receiving-code-review": {
+      "commit": "522986dabe61efd8bee711a6ffe30df679cf6195",
+      "computedHash": "528d336858d6f7d22cfcb887a249409ce682cb7d37a939cb15a82f2576a35876",
+      "skillPath": "skills/receiving-code-review/SKILL.md",
+      "source": "obra/superpowers",
+      "sourceType": "github"
+    },
+    "requesting-code-review": {
+      "commit": "522986dabe61efd8bee711a6ffe30df679cf6195",
+      "computedHash": "06427b61d50100719795e9376c9f001a2b7fc94ad6cf1053c89ea1b73c231790",
+      "skillPath": "skills/requesting-code-review/SKILL.md",
+      "source": "obra/superpowers",
+      "sourceType": "github"
+    },
+    "sketchup-create-toolbar-icon": {
+      "commit": "e13ba9dd01bdf4ab9392aa1c9850b73c54e381d2",
+      "computedHash": "f36ac4774f273fb7058c14839972e11aeddaa7b8bf07af239c48e48afb1f9ffa",
+      "skillPath": ".claude/skills/sketchup-create-toolbar-icon/SKILL.md",
+      "source": "SketchUp/sketchup-extension-vscode-project",
+      "sourceType": "github"
+    },
+    "sketchup-review-extension": {
+      "commit": "e13ba9dd01bdf4ab9392aa1c9850b73c54e381d2",
+      "computedHash": "de560656414f98a6ac455c3f58b8ed306df83220e29d0ef79f7b3957afb6934b",
+      "skillPath": ".claude/skills/sketchup-review-extension/SKILL.md",
+      "source": "SketchUp/sketchup-extension-vscode-project",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}

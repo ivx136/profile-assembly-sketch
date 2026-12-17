@@ -8,6 +8,9 @@ description: Orkestrasi live native T3 Code (`t3-code` MCP) untuk plugin SketchU
 Semua agen wajib mematuhi `AGENTS.md`, `.agents/skills/sketchup-ruby-api-guard/SKILL.md`, dan `.agents/skills/sketchup-ew-compliance/SKILL.md` (serta skill domain relevan lain di `.agents/skills/`).
 
 ## Pembagian Peran & Spesifikasi Default (Terkunci)
+- **Kewajiban Skill Bersama (Agy, Codex & Pi)**:
+  - Ketiga agen wajib aktif memindai & memakai skill yang relevan baik di **proyek (`.agents/skills/`)** (a.l. `sketchup-ruby-api-guard`, `sketchup-ew-compliance`, `sketchup-assembly-engine`, `sketchup-review-extension`, `code-review-and-quality`, `requesting-code-review`, `receiving-code-review`) maupun di **global (`~/.agents/skills/`)** (a.l. `find-skills`, `ai-first-engineering`).
+  - Bila menemukan gap kemampuan atau domain baru, gunakan `find-skills` (`npx skills find <query>`); skill baru yang cocok wajib diinstal **lokal di proyek** (`npx skills add <pkg> -y`, **tanpa `-g`**) melalui `main` agar ikut terkelola di `.agents/skills/`.
 - **Agy (`antigravity`, local `main`)**:
   - Satu-satunya Orchestrator, pemegang kendali `src/dev_profile_assembly/main.rb`, `TASKS.md`, `LESSONS.md`, `DECISIONS.md`, `tests/sketchup_smoke/run_all.rb`, dan satu-satunya pemegang akses **SketchUp Desktop MCP**.
   - Bertanggung jawab atas perencanaan (`SPEC.md`, `TASKS.md`), delegasi / peluncuran thread live via MCP `t3-code`, file UI ringan (`[AGY-UI]`), integrasi ke `main`, wiring `main.rb`, verifikasi live SketchUp MCP (`[AGY-MCP]`), dan fase Compound.
@@ -18,7 +21,7 @@ Semua agen wajib mematuhi `AGENTS.md`, `.agents/skills/sketchup-ruby-api-guard/S
   - `[PI-BUILDER]`, unit test (`tests/unit/*_test.rb`), dan revisi temuan review dengan `options: { thinking: "max" }`.
 
 ## Aturan Ketat Isolasi Worktree, Anti Infinite Loop & MCP SketchUp
-1. **Gunakan Jalur Native MCP `t3-code`**: Jangan membuat skrip dispatcher headless baru di `scripts/`. Gunakan `delegate_task` (`isolation: "worktree"`) atau `t3_thread_launch` (`workspaceStrategy: { type: "worktree", ... }`).
+1. **Gunakan Jalur Native MCP `t3-code` — Thread Baru Langsung di Sidebar**: Jangan membuat skrip dispatcher headless baru di `scripts/`. Gunakan **`t3_thread_launch`** (`workspaceStrategy: { type: "worktree", ... }`) untuk setiap worker & reviewer agar langsung tampil sebagai thread mandiri di sidebar T3 Code (hindari subagent child `delegate_task` tersembunyi kecuali user meminta secara khusus). Gunakan `t3_thread_send`, `t3_thread_wait`, dan `t3_thread_read` untuk koordinasi & revisi.
 2. **File Terlarang Worker Worktree (`codex` & `pi`)**:
    - `src/dev_profile_assembly/main.rb`
    - `TASKS.md`
@@ -95,7 +98,7 @@ Gunakan ketika user meminta kolaborasi interaktif 3 thread persisten yang saling
 ## Alur Kerja Lengkap per Fitur
 
 ### 1. Fase Plan (Agy di `main`)
-- Jalankan audit `.agents/skills/skill-architect/SKILL.md` terlebih dahulu sebelum memperbarui `SPEC.md` atau brief tugas.
+- Jalankan audit `.agents/skills/skill-architect/SKILL.md` terlebih dahulu (termasuk cek skill global `~/.agents/skills/` dan gunakan `find-skills` via `npx skills find` bila masuk domain baru yang bisa meningkatkan kualitas tim) sebelum memperbarui `SPEC.md` atau brief tugas.
 - Baca `AGENTS.md`, skill SketchUp relevan, `LESSONS.md`, `DECISIONS.md`, dan isi `src/`.
 - Susun arsitektur di `SPEC.md` dan pecah daftar tugas atomik di `TASKS.md` dengan tag `[PI-BUILDER]`, `[CODEX-3D]`, `[AGY-UI]`, atau `[AGY-MCP]`.
 
