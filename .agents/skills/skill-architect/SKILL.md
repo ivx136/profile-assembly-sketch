@@ -17,7 +17,7 @@ Skill dasar yang selalu dirujuk (jangan pernah diduplikasi isinya):
 2. **Kriteria Skill Baru**: Hanya buat skill baru untuk domain teknis besar dan berulang (mis. `sketchup-assembly-engine`, `sketchup-interactive-tool`, `sketchup-htmldialog-bridge`, `sketchup-rbz-release`, atau QA khusus).
 3. **Riset & Verifikasi Dulu**: Sebelum menulis skill baru, wajib baca `SPEC.md`, `LESSONS.md`, `DECISIONS.md`, dan struktur `src/`, serta verifikasi API resmi SketchUp Ruby API (bila tool pencarian tersedia) agar seluruh aturan faktual.
 4. **Format Anti-Bloat**: Setiap `SKILL.md` baru wajib **<= 100 baris**, spesifik SketchUp Desktop Ruby 3.2, cukup merujuk `sketchup-ruby-api-guard` dan `sketchup-ew-compliance` tanpa menyalin ulang, dan wajib memuat 4 bagian: `Scope`, `Aturan Wajib (Do)`, `Jebakan & Larangan (Don't)`, dan `Checklist Verifikasi`.
-5. **Wajib Masuk Handoff**: Cantumkan path semua `SKILL.md` yang relevan pada bagian header `.tmp/handoff.md` agar `kenari pi` dan `codex` pasti membacanya sebelum menulis atau mengaudit kode.
+5. **Wajib Masuk Handoff**: Cantumkan path semua `SKILL.md` yang relevan pada bagian header brief tugas / `.tmp/handoff.md` agar `pi` dan `codex` pasti membacanya sebelum menulis atau mengaudit kode.
 6. **Promosi dari `LESSONS.md`**: Pada fase Compound, jika ada pelajaran di `LESSONS.md` yang terbukti permanen untuk suatu domain, pindahkan aturan tersebut ke `SKILL.md` domain terkait lalu pangkas dari `LESSONS.md` agar `LESSONS.md` tetap **< 80 baris**.
 
 ## Jebakan & Larangan (Don't)
