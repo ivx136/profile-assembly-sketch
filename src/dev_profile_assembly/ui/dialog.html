@@ -2943,7 +2943,7 @@
             return;
           }
           pendingToolStart = false;
-          if (data.active === false || data.status === 'cancelled') {
+          if (!data.ok && data.active === false) {
             activeToolSeq = 0;
           }
           el('toolStatusRow').classList.remove('hidden');

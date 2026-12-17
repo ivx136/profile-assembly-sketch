@@ -2119,10 +2119,13 @@ class DialogControllerTest < Minitest::Test
 
       // M2: onToolStatus rejects null/stale; draw_path onBuildResult cannot unlock isBuilding
       ui.onToolStatus({ ok: true, active: true, status: 'active', mode: 'profile', request_id: null, message: 'Null' });
+      assert.strictEqual(el('toolStatus').textContent, '');
       ui.onToolStatus({ ok: true, active: true, status: 'active', mode: 'profile', request_id: toolReqId + 5, message: 'Stale' });
+      assert.strictEqual(el('toolStatus').textContent, '');
       assert.strictEqual(el('drawProfilePathBtn').disabled, true);
 
       ui.onToolStatus({ ok: true, active: true, status: 'active', mode: 'profile', request_id: toolReqId, message: 'Active' });
+      assert.strictEqual(el('toolStatus').textContent, 'Active');
       assert.strictEqual(el('drawProfilePathBtn').disabled, false);
 
       el('profileForm').dispatchEvent({ type: 'submit', preventDefault() {} });
@@ -2132,29 +2135,73 @@ class DialogControllerTest < Minitest::Test
       assert.strictEqual(buildWire.height_mm, 50);
       assert.strictEqual(el('buildBtn').disabled, true);
 
+      const beforeBuildStatus = el('buildStatus').textContent;
       ui.onBuildResult({
         ok: true, mode: 'profile', action: 'draw_path', source: 'draw_path',
         tool_request_id: toolReqId - 1, message: 'Stale draw'
       });
+      assert.strictEqual(el('buildStatus').textContent, beforeBuildStatus);
+      assert.strictEqual(el('buildBtn').disabled, true);
+
       ui.onBuildResult({
         ok: true, mode: 'profile', action: 'draw_path', source: 'draw_path',
         tool_request_id: null, message: 'Null draw'
       });
+      assert.strictEqual(el('buildStatus').textContent, beforeBuildStatus);
+      assert.strictEqual(el('buildBtn').disabled, true);
+
       ui.onBuildResult({
         ok: true, mode: 'profile', action: 'draw_path', source: 'draw_path',
         tool_request_id: toolReqId, message: 'Active draw done'
       });
+      assert.strictEqual(el('buildStatus').textContent, 'Active draw done');
       assert.strictEqual(el('buildBtn').disabled, true, 'draw_path must never clear isBuilding');
 
       ui.onBuildResult({ ok: true, mode: 'profile', action: 'build', message: 'Built profile' });
+      assert.strictEqual(el('buildStatus').textContent, 'Built profile');
       assert.strictEqual(el('buildBtn').disabled, false);
 
-      ui.onToolStatus({ ok: true, active: false, status: 'cancelled', mode: 'profile', request_id: toolReqId, message: 'Cancelled' });
+      // M2: Esc cancel keeps PathDrawTool active for next path with same toolReqId
+      ui.onToolStatus({
+        ok: true, active: false, status: 'cancelled', reason: 'escape',
+        mode: 'profile', request_id: toolReqId, message: 'Draw Path Tool cancelled (escape).'
+      });
+      assert.strictEqual(el('toolStatus').textContent, 'Draw Path Tool cancelled (escape).');
+      assert.strictEqual(el('toolStatus').classList.contains('err'), false);
+
+      ui.onToolStatus({
+        ok: true, active: true, status: 'completed', mode: 'profile',
+        request_id: toolReqId, group_name: 'Post-Esc Group',
+        message: 'Draw Path Tool finished (Post-Esc Group).'
+      });
+      assert.strictEqual(el('toolStatus').textContent, 'Draw Path Tool finished (Post-Esc Group).');
+
       ui.onBuildResult({
         ok: true, mode: 'profile', action: 'draw_path', source: 'draw_path',
-        tool_request_id: toolReqId, message: 'Late post-cancel result'
+        tool_request_id: toolReqId, message: 'Built Post-Esc Profile'
       });
-      assert.strictEqual(el('buildStatus').textContent, 'Built profile');
+      assert.strictEqual(el('buildStatus').textContent, 'Built Post-Esc Profile');
+
+      // Starting a new Draw Path session supersedes session #1
+      el('drawProfilePathBtn').click();
+      const drawCall2 = lastCall('start_draw_path');
+      const toolReqId2 = drawCall2.args[1];
+      assert(toolReqId2 > toolReqId);
+      ui.onToolStatus({
+        ok: true, active: true, status: 'active', mode: 'profile',
+        request_id: toolReqId2, message: 'Session 2 Active'
+      });
+      assert.strictEqual(el('toolStatus').textContent, 'Session 2 Active');
+      ui.onToolStatus({
+        ok: true, active: true, status: 'completed', mode: 'profile',
+        request_id: toolReqId, message: 'Stale Session 1 Status'
+      });
+      ui.onBuildResult({
+        ok: true, mode: 'profile', action: 'draw_path', source: 'draw_path',
+        tool_request_id: toolReqId, message: 'Stale Session 1 Build'
+      });
+      assert.strictEqual(el('toolStatus').textContent, 'Session 2 Active');
+      assert.strictEqual(el('buildStatus').textContent, 'Built Post-Esc Profile');
 
       // M3: refresh_warning shows warn badge and preserves existing assembly presets when assembly list is null
       el('saveUserPresetBtn').click();
@@ -2187,7 +2234,7 @@ class DialogControllerTest < Minitest::Test
       assert.strictEqual(el('saveUserPresetBtn').disabled, false);
       assert.strictEqual(el('libraryStatus').classList.contains('err'), true);
 
-      // N1: ungated import_refresh is ignored; gated onLibraryActionResult updates presets
+      // N1 & N2: ungated import_refresh and stale/null/duplicate onLibraryActionResult are rejected immediately
       ui.onUserPresets({
         action: 'import_refresh', request_id: null,
         presets: { profile: [{ id: 'rogue', name: 'Rogue', kind: 'profile' }], assembly: [] }
@@ -2196,14 +2243,45 @@ class DialogControllerTest < Minitest::Test
 
       el('importPresetsBtn').click();
       const impCall = lastCall('import_user_presets');
+      const impReqId = impCall.args[1];
+      assert.strictEqual(el('importPresetsBtn').disabled, true);
+      const beforeLibStatus = el('libraryStatus').textContent;
+
       ui.onLibraryActionResult({
-        ok: true, action: 'import', cancelled: false, request_id: impCall.args[1],
+        ok: true, action: 'import', cancelled: false, request_id: impReqId - 1,
+        presets: { profile: [{ id: 'stale-imp', name: 'Stale Imp', kind: 'profile' }], assembly: [] },
+        message: 'Stale import'
+      });
+      assert.strictEqual(el('importPresetsBtn').disabled, true);
+      assert.strictEqual(el('libraryStatus').textContent, beforeLibStatus);
+      assert.strictEqual(el('userPresetSelect').children.some((opt) => opt.value === 'stale-imp'), false);
+
+      ui.onLibraryActionResult({
+        ok: true, action: 'import', cancelled: false, request_id: null,
+        presets: { profile: [{ id: 'null-imp', name: 'Null Imp', kind: 'profile' }], assembly: [] },
+        message: 'Null import'
+      });
+      assert.strictEqual(el('importPresetsBtn').disabled, true);
+      assert.strictEqual(el('libraryStatus').textContent, beforeLibStatus);
+      assert.strictEqual(el('userPresetSelect').children.some((opt) => opt.value === 'null-imp'), false);
+
+      ui.onLibraryActionResult({
+        ok: true, action: 'import', cancelled: false, request_id: impReqId,
         summary: { imported: 1, skipped: 0, overwritten: 0, renamed: 0, errors: [] },
         presets: { profile: [{ id: 'imported-1', name: 'Imported 1', kind: 'profile' }], assembly: [] },
         message: 'Imported 1.'
       });
       assert(el('userPresetSelect').children.some((opt) => opt.value === 'imported-1'));
+      assert.strictEqual(el('libraryStatus').textContent, 'Imported 1.');
       assert.strictEqual(el('importPresetsBtn').disabled, false);
+
+      ui.onLibraryActionResult({
+        ok: true, action: 'import', cancelled: false, request_id: impReqId,
+        presets: { profile: [{ id: 'dup-imp', name: 'Dup Imp', kind: 'profile' }], assembly: [] },
+        message: 'Duplicate import'
+      });
+      assert.strictEqual(el('libraryStatus').textContent, 'Imported 1.');
+      assert.strictEqual(el('userPresetSelect').children.some((opt) => opt.value === 'dup-imp'), false);
     JS
 
     stdout, stderr, status = Open3.capture3('node', '-e', harness_js, html_path)
