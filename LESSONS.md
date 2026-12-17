@@ -17,3 +17,6 @@
 
 6. **Validasi reuse `ComponentDefinition` parametrik & isolasi raw edge smoke test**:
    Memeriksa metadata atau bounding box saja saat reuse definisi parametrik tidak cukup karena bentuk/taper/normal terbalik dengan bounds identik masih bisa lolos; verifikasi topologi exact, dimensi total `<= 0.001"`, orientasi normal keluar tiap face, dan sufiks kanonis `_([1-9]\d*)` sebelum reuse. Pada smoke test live (`tests/sketchup_smoke/run_all.rb`), raw edge yang diletakkan di `model.active_entities` sebaiknya di-offset dari `z = 0` agar tidak membelah edge existing di model kerja saat di-undo.
+
+7. **Preflight kepemilikan model, return value `entities.clear!`, dan toleransi persistensi v2.0 sebelum transaksi**:
+   Pada orkestrator `rebuild_group`, wajib verifikasi `group.model == model` sebelum transaksi agar tidak memodifikasi grup di luar transaksi pemiliknya, serta periksa nilai balik `entities.clear!` dan kekosongan koleksi sebelum membangun ulang agar geometri lama & baru tidak tercampur. Untuk `build_from_path`, preflight wajib menyelaraskan toleransi jarak seluruh pasangan vertex (`0.03 mm` presisi mikrometer) dengan `AttributeStore` v2.0 dan tetap memvalidasi komponen aktif walau 0 stasiun agar tidak tercipta assembly yang gagal di-reload.

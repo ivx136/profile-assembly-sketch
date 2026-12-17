@@ -13,6 +13,7 @@ module DevName
     Sketchup.require 'dev_profile_assembly/core/geometry/component_placer'
     Sketchup.require 'dev_profile_assembly/core/geometry/span_builder'
     Sketchup.require 'dev_profile_assembly/core/builder'
+    Sketchup.require 'dev_profile_assembly/core/assembly_builder'
 
     base_dir = __dir__.dup.force_encoding('UTF-8')
     dialog_rb = File.join(base_dir, 'ui', 'dialog_controller.rb')

@@ -27,6 +27,7 @@ module DevName
           'core/geometry/component_placer.rb',
           'core/geometry/span_builder.rb',
           'core/builder.rb',
+          'core/assembly_builder.rb',
           'ui/dialog_controller.rb',
           'main.rb'
         ].each do |rel|
@@ -46,7 +47,8 @@ module DevName
           dialog_controller: test_dialog_controller(model, initial_entities, initial_defs),
           assembly_schema: test_assembly_schema(model, initial_entities, initial_defs),
           path_sampler: test_path_sampler_and_build_into(model, initial_entities, initial_defs),
-          component_and_span: test_component_placer_and_span_builder(model, initial_entities, initial_defs)
+          component_and_span: test_component_placer_and_span_builder(model, initial_entities, initial_defs),
+          assembly_builder: test_assembly_builder(model, initial_entities, initial_defs)
         }
         results[:all_passed] = results.values.all? { |section| section[:passed] }
         results
@@ -678,6 +680,198 @@ module DevName
         # 2. Verify 1x Sketchup.undo cleans up ALL groups, instances, AND newly created parametric definitions
         undo = verify_undo!(model, root_group, initial_entities, initial_defs, 'ComponentPlacerAndSpanBuilder')
         summary.merge(passed: true, undo: undo)
+      end
+
+      def test_assembly_builder(model, initial_entities, initial_defs)
+        asm_spec = DevName::ProfileAssembly::Core::Schema::AssemblySpec
+        comp_spec = DevName::ProfileAssembly::Core::Schema::ComponentMemberSpec
+        prof_spec = DevName::ProfileAssembly::Core::Schema::ProfileSpec
+        store = DevName::ProfileAssembly::Core::Schema::AttributeStore
+        path_cls = DevName::ProfileAssembly::Core::Geometry::PathData
+        geom_err = DevName::ProfileAssembly::Core::Geometry::GeometryError
+        asm_builder = DevName::ProfileAssembly::Core::AssemblyBuilder
+        miter_sweep = DevName::ProfileAssembly::Core::Geometry::MiterSweep
+
+        check_leaf_solids = lambda do |root_grp|
+          child_groups = root_grp.entities.grep(Sketchup::Group)
+          return false if child_groups.empty?
+
+          child_groups.all? do |cg|
+            next false unless cg.valid?
+
+            subgroups = cg.entities.grep(Sketchup::Group)
+            instances = cg.entities.grep(Sketchup::ComponentInstance)
+            if !subgroups.empty?
+              subgroups.all? { |sg| sg.valid? && sg.manifold? && sg.volume.positive? }
+            elsif !instances.empty?
+              instances.all? { |ci| ci.valid? && ci.manifold? && ci.volume.positive? }
+            else
+              cg.manifold? && cg.volume.positive?
+            end
+          end
+        end
+
+        paths = {
+          straight: path_cls.new(
+            points: [Geom::Point3d.new(0, 0, 0), Geom::Point3d.new(3000.mm, 0, 0)],
+            closed: false,
+            segment_count: 1
+          ),
+          l90: path_cls.new(
+            points: [
+              Geom::Point3d.new(0, 0, 0),
+              Geom::Point3d.new(2400.mm, 0, 0),
+              Geom::Point3d.new(2400.mm, 2400.mm, 0)
+            ],
+            closed: false,
+            segment_count: 2
+          ),
+          ramp3d: path_cls.new(
+            points: [
+              Geom::Point3d.new(0, 0, 0),
+              Geom::Point3d.new(2000.mm, 0, 600.mm),
+              Geom::Point3d.new(4000.mm, 0, 600.mm)
+            ],
+            closed: false,
+            segment_count: 2
+          ),
+          loop: path_cls.new(
+            points: [
+              Geom::Point3d.new(0, 0, 0),
+              Geom::Point3d.new(2000.mm, 0, 0),
+              Geom::Point3d.new(2000.mm, 2000.mm, 0),
+              Geom::Point3d.new(0, 2000.mm, 0)
+            ],
+            closed: true,
+            segment_count: 4
+          )
+        }
+
+        # 1. Build 3 presets across 4 path geometries + verify v2.0 metadata + 1x Undo cleanup
+        matrix = [
+          [:simple_railing, :straight],
+          [:simple_railing, :ramp3d],
+          [:fence_panel, :l90],
+          [:curb_guardrail, :loop]
+        ]
+        built_cases = {}
+        matrix.each do |preset_key, path_key|
+          spec = asm_spec.preset(preset_key.to_s)
+          res = asm_builder.build_from_path(model, paths[path_key], spec)
+          grp = res[:group]
+          loaded = store.load_assembly(grp)
+          ok = grp&.valid? &&
+               grp.transformation.identity? &&
+               loaded &&
+               loaded[:assembly_spec].assembly_name == spec.assembly_name &&
+               loaded[:closed] == paths[path_key].closed &&
+               check_leaf_solids.call(grp)
+          raise "AssemblyBuilder #{preset_key}/#{path_key} failed validation" unless ok
+
+          undo = verify_undo!(model, grp, initial_entities, initial_defs, "AssemblyBuilder #{preset_key}/#{path_key}")
+          built_cases[:"#{preset_key}_#{path_key}"] = {
+            profiles: res[:profile_count],
+            components: res[:component_count],
+            spans: res[:span_count],
+            undo: undo
+          }
+        end
+
+        # 2. Rebuild preserving group identity & non-identity transformation + Undo verification
+        spec_a = asm_spec.preset('simple_railing')
+        spec_b = asm_spec.preset('fence_panel')
+        build_res = asm_builder.build_from_path(model, paths[:straight], spec_a)
+        root_grp = build_res[:group]
+        original_id = root_grp.entityID
+
+        move_tr = Geom::Transformation.translation([2500.mm, 1500.mm, 0])
+        model.start_operation('Profile Assembly: Smoke Move Group', true)
+        begin
+          root_grp.transform!(move_tr)
+          model.commit_operation
+        rescue StandardError
+          model.abort_operation
+          raise
+        end
+        moved_origin = root_grp.transformation.origin.clone
+
+        rebuild_res = asm_builder.rebuild_group(model, root_grp, spec_b)
+        rebuilt_grp = rebuild_res[:group]
+        loaded_after = store.load_assembly(rebuilt_grp)
+        rebuild_ok = rebuilt_grp.equal?(root_grp) &&
+                     rebuilt_grp.entityID == original_id &&
+                     rebuilt_grp.transformation.origin.distance(moved_origin) < 0.001 &&
+                     loaded_after &&
+                     loaded_after[:assembly_spec].assembly_name == spec_b.assembly_name &&
+                     check_leaf_solids.call(rebuilt_grp)
+        raise 'AssemblyBuilder rebuild_group failed identity/transform/metadata check' unless rebuild_ok
+
+        # 1x Undo restores spec_a; 2nd Undo undoes move; 3rd Undo removes build cleanly
+        Sketchup.undo
+        loaded_undo = store.load_assembly(root_grp)
+        raise 'AssemblyBuilder rebuild 1x undo did not restore prior spec' unless loaded_undo && loaded_undo[:assembly_spec].assembly_name == spec_a.assembly_name
+
+        Sketchup.undo
+        rebuild_undo = verify_undo!(model, root_grp, initial_entities, initial_defs, 'AssemblyBuilder rebuild full undo')
+
+        # 3. Fail-fast guards: missing ComponentDefinition, 0.028 mm vertex spacing, M1 group rejected
+        bad_comp = comp_spec.new(
+          member_name: 'MissingDef',
+          source_type: 'definition',
+          definition_name: 'NonExistent_M2T4_Def_XYZ',
+          spacing_mm: 1000.0
+        )
+        bad_spec = asm_spec.new(assembly_name: 'BadAsm', component_members: [bad_comp])
+        missing_raised = false
+        begin
+          asm_builder.build_from_path(model, paths[:straight], bad_spec)
+        rescue geom_err
+          missing_raised = true
+        end
+        raise 'AssemblyBuilder did not fail-fast on missing definition' unless missing_raised
+
+        close_path = path_cls.new(
+          points: [
+            Geom::Point3d.new(0, 0, 0),
+            Geom::Point3d.new(1000.mm, 0, 0),
+            Geom::Point3d.new(1000.mm, 1000.mm, 0),
+            Geom::Point3d.new(0, 0.028.mm, 0)
+          ],
+          closed: false,
+          segment_count: 3
+        )
+        close_raised = false
+        begin
+          asm_builder.build_from_path(model, close_path, asm_spec.preset('simple_railing'))
+        rescue geom_err
+          close_raised = true
+        end
+        raise 'AssemblyBuilder did not fail-fast on 0.028 mm vertex spacing' unless close_raised
+
+        # Reject M1 v1.0 group in rebuild_group
+        m1_spec = prof_spec.new(profile_name: 'M1Check', preset: 'rect', width_mm: 80, height_mm: 120, cap_ends: true)
+        m1_res = miter_sweep.build(model, paths[:straight], m1_spec)
+        m1_grp = m1_res[:group]
+        m1_rejected = false
+        begin
+          asm_builder.rebuild_group(model, m1_grp, spec_a)
+        rescue geom_err
+          m1_rejected = true
+        end
+        raise 'AssemblyBuilder did not reject M1 v1.0 group in rebuild_group' unless m1_rejected
+
+        m1_undo = verify_undo!(model, m1_grp, initial_entities, initial_defs, 'AssemblyBuilder M1 reject cleanup')
+        unless model.entities.size == initial_entities && model.definitions.size == initial_defs
+          raise 'AssemblyBuilder fail-fast guards left orphan entities/definitions'
+        end
+
+        {
+          passed: true,
+          cases: built_cases,
+          rebuild_undo: rebuild_undo,
+          m1_reject_undo: m1_undo,
+          guards: { missing_def: missing_raised, close_vertices: close_raised, m1_rejected: m1_rejected }
+        }
       end
     end
   end
