@@ -10,8 +10,17 @@ module DevName
     unless defined?(Core::Geometry::PathExtractor)
       Sketchup.require 'dev_profile_assembly/core/geometry/path_extractor'
     end
+    unless defined?(Core::Geometry::FaceProfileExtractor)
+      Sketchup.require 'dev_profile_assembly/core/geometry/face_profile_extractor'
+    end
+    unless defined?(Core::Library::PresetStore)
+      Sketchup.require 'dev_profile_assembly/core/library/preset_store'
+    end
     Sketchup.require 'dev_profile_assembly/core/builder' unless defined?(Core::Builder)
     Sketchup.require 'dev_profile_assembly/core/assembly_builder' unless defined?(Core::AssemblyBuilder)
+    unless defined?(DevName::ProfileAssembly::UI::Tools::PathDrawTool)
+      Sketchup.require 'dev_profile_assembly/ui/tools/path_draw_tool'
+    end
 
     module UI
       # Manages the single active HtmlDialog instance and JSON JS<->Ruby bridge.
@@ -23,13 +32,24 @@ module DevName
           onBuildResult
           onAssemblyPreset
           onAssemblyLoaded
+          onFaceProfilePicked
+          onToolStatus
+          onUserPresets
+          onUserPresetLoaded
+          onLibraryActionResult
         ].freeze
 
         @dialog = nil
         @ready = false
         @building = false
+        @preset_store = nil
 
         class << self
+          attr_writer :preset_store
+
+          def preset_store
+            @preset_store ||= Core::Library::PresetStore.new
+          end
           def show
             if @dialog&.visible?
               @dialog.bring_to_front
@@ -167,6 +187,54 @@ module DevName
               with_build_lock(dialog) { handle_update_assembly(raw_payload) }
             end
 
+            dialog.add_action_callback('start_draw_path') do |_ctx, raw_payload|
+              next unless @dialog.equal?(dialog) && @ready && !@building
+
+              handle_start_draw_path(dialog, raw_payload)
+            end
+
+            dialog.add_action_callback('pick_face_profile') do |_ctx, raw_payload = nil|
+              next unless @dialog.equal?(dialog) && @ready
+
+              handle_pick_face_profile(raw_payload)
+            end
+
+            dialog.add_action_callback('list_user_presets') do |_ctx, raw_payload = nil|
+              next unless @dialog.equal?(dialog) && @ready
+
+              handle_list_user_presets(raw_payload)
+            end
+
+            dialog.add_action_callback('save_user_preset') do |_ctx, raw_payload|
+              next unless @dialog.equal?(dialog) && @ready
+
+              handle_save_user_preset(raw_payload)
+            end
+
+            dialog.add_action_callback('load_user_preset') do |_ctx, raw_payload|
+              next unless @dialog.equal?(dialog) && @ready
+
+              handle_load_user_preset(raw_payload)
+            end
+
+            dialog.add_action_callback('delete_user_preset') do |_ctx, raw_payload|
+              next unless @dialog.equal?(dialog) && @ready
+
+              handle_delete_user_preset(raw_payload)
+            end
+
+            dialog.add_action_callback('export_user_presets') do |_ctx, raw_payload = nil|
+              next unless @dialog.equal?(dialog) && @ready
+
+              handle_export_user_presets(raw_payload)
+            end
+
+            dialog.add_action_callback('import_user_presets') do |_ctx, raw_payload = nil|
+              next unless @dialog.equal?(dialog) && @ready
+
+              handle_import_user_presets(raw_payload)
+            end
+
             dialog.set_on_closed do
               if @dialog.equal?(dialog)
                 @dialog = nil
@@ -207,7 +275,33 @@ module DevName
                 component: Core::Schema::ComponentMemberSpec.new.to_h,
                 span: Core::Schema::SpanMemberSpec.new.to_h
               },
-              available_definitions: available_definitions(model)
+              available_definitions: available_definitions(model),
+              user_presets: safe_user_presets_payload,
+              preset_conflict_modes: Core::Library::PresetStore::CONFLICT_MODES
+            }
+          end
+
+          def safe_user_presets_payload
+            store = preset_store
+            {
+              profile: safe_list_presets(store, 'profile'),
+              assembly: safe_list_presets(store, 'assembly')
+            }
+          rescue StandardError
+            { profile: [], assembly: [] }
+          end
+
+          def safe_list_presets(store, kind)
+            store.list(kind)
+          rescue Core::Library::LibraryError, StandardError
+            []
+          end
+
+          def current_user_presets_payload
+            store = preset_store
+            {
+              profile: store.list('profile'),
+              assembly: store.list('assembly')
             }
           end
 
@@ -349,7 +443,24 @@ module DevName
             payload = parse_payload(raw_payload)
             spec = Core::Schema::ProfileSpec.from_hash(payload).validate!
             result = Core::Builder.build_from_selection(model, spec)
+            dispatch_profile_build_result(model, result, action: 'build')
+          rescue Core::Schema::ProfileSpec::ValidationError,
+                 Core::Geometry::PathError,
+                 Core::Geometry::GeometryError,
+                 JSON::ParserError,
+                 ArgumentError => e
+            dispatch_profile_build_error(model, action: 'build', message: e.message)
+          rescue StandardError => e
+            dispatch_profile_build_error(
+              model,
+              action: 'build',
+              message: "Unexpected build error: #{e.message}"
+            )
+          end
+
+          def dispatch_profile_build_result(model, result, action:)
             group = result[:group]
+            group_name = group.respond_to?(:name) ? group.name.to_s : ''
             kind = result[:closed] ? 'closed loop' : 'open path'
 
             dispatch(
@@ -357,39 +468,26 @@ module DevName
               {
                 ok: true,
                 mode: 'profile',
-                action: 'build',
-                group_name: group.name,
+                action: action,
+                group_name: group_name,
                 face_count: result[:face_count],
                 edge_count: result[:edge_count],
                 closed: result[:closed],
                 selection: selection_summary(model),
-                message: "Built #{group.name} (#{kind}, #{result[:face_count]} faces)."
+                message: "Built #{group_name} (#{kind}, #{result[:face_count]} faces)."
               }
             )
-          rescue Core::Schema::ProfileSpec::ValidationError,
-                 Core::Geometry::PathError,
-                 Core::Geometry::GeometryError,
-                 JSON::ParserError,
-                 ArgumentError => e
+          end
+
+          def dispatch_profile_build_error(model, action:, message:)
             dispatch(
               'onBuildResult',
               {
                 ok: false,
                 mode: 'profile',
-                action: 'build',
+                action: action,
                 selection: selection_summary(model),
-                message: e.message
-              }
-            )
-          rescue StandardError => e
-            dispatch(
-              'onBuildResult',
-              {
-                ok: false,
-                mode: 'profile',
-                action: 'build',
-                selection: selection_summary(model),
-                message: "Unexpected build error: #{e.message}"
+                message: message
               }
             )
           end
@@ -561,6 +659,657 @@ module DevName
                 message: message
               }
             )
+          end
+
+          def handle_start_draw_path(dialog, raw_payload)
+            request_id = nil
+            mode_str = nil
+            envelope = parse_required_envelope(
+              raw_payload,
+              allowed_keys: %i[mode spec request_id],
+              label: 'Draw path',
+              error_message: 'Draw path payload must be a JSON object.'
+            )
+            request_id = validate_optional_request_id(envelope[:request_id])
+            mode_str = normalize_draw_mode!(envelope[:mode])
+            raise ArgumentError, 'Draw path spec is required.' unless envelope.key?(:spec)
+
+            spec = if mode_str == 'assembly'
+                     parse_assembly_spec(envelope[:spec])
+                   else
+                     Core::Schema::ProfileSpec.from_hash(parse_payload(envelope[:spec])).validate!
+                   end
+
+            model = Sketchup.active_model
+            unless model.is_a?(Sketchup::Model) && model.respond_to?(:select_tool)
+              raise ArgumentError, 'No active SketchUp model.'
+            end
+
+            tool = UI::Tools::PathDrawTool.new(
+              mode: mode_str.to_sym,
+              spec: spec,
+              on_complete: ->(result) { handle_draw_path_complete(dialog, mode_str, request_id, result) },
+              on_cancel: ->(reason) { handle_draw_path_cancel(dialog, mode_str, request_id, reason) },
+              on_error: ->(err_msg) { handle_draw_path_error(dialog, mode_str, request_id, err_msg) }
+            )
+            model.select_tool(tool)
+            dispatch(
+              'onToolStatus',
+              {
+                ok: true,
+                active: true,
+                status: 'active',
+                mode: mode_str,
+                request_id: request_id,
+                message: "Draw Path Tool active (#{mode_str}). Click points in viewport; " \
+                         'Enter or double-click to finish, click start point to close, Esc to cancel.'
+              }
+            )
+          rescue Core::Schema::ProfileSpec::ValidationError,
+                 Core::Schema::AssemblySpec::ValidationError,
+                 Core::Geometry::GeometryError,
+                 JSON::ParserError,
+                 ArgumentError => e
+            dispatch_tool_start_error(mode_str, request_id, e.message)
+          rescue StandardError => e
+            dispatch_tool_start_error(mode_str, request_id, "Unexpected draw tool error: #{e.message}")
+          end
+
+          def handle_draw_path_complete(dialog, mode_str, request_id, result)
+            return unless @dialog.equal?(dialog) && @ready
+
+            current_model = Sketchup.active_model
+            group = result.is_a?(Hash) ? result[:group] : nil
+            group_name = group.respond_to?(:name) ? group.name.to_s : ''
+            dispatch(
+              'onToolStatus',
+              {
+                ok: true,
+                active: true,
+                status: 'completed',
+                mode: mode_str,
+                request_id: request_id,
+                group_name: group_name,
+                message: "Draw Path Tool finished (#{group_name.empty? ? mode_str : group_name})."
+              }
+            )
+            if mode_str == 'assembly'
+              dispatch_assembly_build_result(current_model, result, action: 'draw_path', verb: 'Built')
+            else
+              dispatch_profile_build_result(current_model, result, action: 'draw_path')
+            end
+          end
+
+          def handle_draw_path_cancel(dialog, mode_str, request_id, reason)
+            return unless @dialog.equal?(dialog) && @ready
+
+            dispatch(
+              'onToolStatus',
+              {
+                ok: true,
+                active: false,
+                status: 'cancelled',
+                reason: reason.to_s,
+                mode: mode_str,
+                request_id: request_id,
+                message: "Draw Path Tool cancelled (#{reason})."
+              }
+            )
+          end
+
+          def handle_draw_path_error(dialog, mode_str, request_id, err_msg)
+            return unless @dialog.equal?(dialog) && @ready
+
+            current_model = Sketchup.active_model
+            message = err_msg.to_s
+            dispatch(
+              'onToolStatus',
+              {
+                ok: false,
+                active: true,
+                status: 'error',
+                mode: mode_str,
+                request_id: request_id,
+                message: message
+              }
+            )
+            dispatch(
+              'onBuildResult',
+              {
+                ok: false,
+                mode: mode_str,
+                action: 'draw_path',
+                selection: selection_summary(current_model),
+                message: message
+              }
+            )
+          end
+
+          def dispatch_tool_start_error(mode_str, request_id, message)
+            dispatch(
+              'onToolStatus',
+              {
+                ok: false,
+                active: false,
+                status: 'error',
+                mode: mode_str || 'profile',
+                request_id: request_id,
+                message: message
+              }
+            )
+          end
+
+          def handle_pick_face_profile(raw_payload = nil)
+            request_id = parse_request_id(raw_payload)
+            model = Sketchup.active_model
+            unless model.is_a?(Sketchup::Model) && model.respond_to?(:selection)
+              raise ArgumentError, 'No active SketchUp model.'
+            end
+
+            extracted = Core::Geometry::FaceProfileExtractor.extract_from_selection(model.selection)
+            vertex_count = extracted[:vertex_count].to_i
+            dispatch(
+              'onFaceProfilePicked',
+              {
+                ok: true,
+                request_id: request_id,
+                points_mm: extracted[:points_mm],
+                width_mm: extracted[:width_mm],
+                height_mm: extracted[:height_mm],
+                vertex_count: vertex_count,
+                message: "Picked face profile (#{extracted[:width_mm]} x #{extracted[:height_mm]} mm, " \
+                         "#{vertex_count} vertices)."
+              }
+            )
+          rescue Core::Geometry::FaceExtractionError,
+                 Core::Geometry::GeometryError,
+                 JSON::ParserError,
+                 ArgumentError => e
+            dispatch(
+              'onFaceProfilePicked',
+              {
+                ok: false,
+                request_id: request_id,
+                message: e.message
+              }
+            )
+          rescue StandardError => e
+            dispatch(
+              'onFaceProfilePicked',
+              {
+                ok: false,
+                request_id: request_id,
+                message: "Unexpected face extraction error: #{e.message}"
+              }
+            )
+          end
+
+          def handle_list_user_presets(raw_payload = nil)
+            request_id = nil
+            kind = nil
+            envelope = parse_optional_envelope(
+              raw_payload,
+              allowed_keys: %i[kind request_id],
+              label: 'List presets',
+              error_message: 'List presets payload must be a JSON object.'
+            )
+            request_id = validate_optional_request_id(envelope[:request_id])
+            if envelope.key?(:kind) && !envelope[:kind].nil? && envelope[:kind].to_s != ''
+              kind = normalize_preset_kind!(envelope[:kind])
+            end
+
+            presets = current_user_presets_payload
+            dispatch(
+              'onUserPresets',
+              {
+                ok: true,
+                action: 'list',
+                kind: kind,
+                request_id: request_id,
+                presets: presets,
+                message: 'User presets refreshed.'
+              }
+            )
+          rescue Core::Library::LibraryError, JSON::ParserError, ArgumentError => e
+            dispatch_user_presets_error(action: 'list', kind: kind, request_id: request_id, message: e.message)
+          rescue StandardError => e
+            dispatch_user_presets_error(
+              action: 'list',
+              kind: kind,
+              request_id: request_id,
+              message: "Unexpected error listing presets: #{e.message}"
+            )
+          end
+
+          def handle_save_user_preset(raw_payload)
+            request_id = nil
+            kind = nil
+            envelope = parse_required_envelope(
+              raw_payload,
+              allowed_keys: %i[kind name spec request_id],
+              label: 'Save preset',
+              error_message: 'Save preset payload must be a JSON object.'
+            )
+            request_id = validate_optional_request_id(envelope[:request_id])
+            kind = normalize_preset_kind!(envelope[:kind])
+            raise ArgumentError, 'Preset name is required.' unless envelope.key?(:name)
+            raise ArgumentError, 'Preset spec is required.' unless envelope.key?(:spec)
+
+            spec_hash = parse_preset_spec_hash(envelope[:spec])
+            saved = preset_store.save(kind, envelope[:name], spec_hash)
+            presets = current_user_presets_payload
+            dispatch(
+              'onUserPresets',
+              {
+                ok: true,
+                action: 'save',
+                kind: kind,
+                request_id: request_id,
+                saved: {
+                  id: saved[:id],
+                  name: saved[:name],
+                  kind: saved[:kind],
+                  updated_at: saved[:updated_at]
+                },
+                presets: presets,
+                message: "Saved #{kind} preset \"#{saved[:name]}\"."
+              }
+            )
+          rescue Core::Library::LibraryError,
+                 Core::Schema::ProfileSpec::ValidationError,
+                 Core::Schema::AssemblySpec::ValidationError,
+                 JSON::ParserError,
+                 ArgumentError => e
+            dispatch_user_presets_error(action: 'save', kind: kind, request_id: request_id, message: e.message)
+          rescue StandardError => e
+            dispatch_user_presets_error(
+              action: 'save',
+              kind: kind,
+              request_id: request_id,
+              message: "Unexpected error saving preset: #{e.message}"
+            )
+          end
+
+          def handle_load_user_preset(raw_payload)
+            request_id = nil
+            kind = nil
+            identifier = nil
+            envelope = parse_required_envelope(
+              raw_payload,
+              allowed_keys: %i[kind identifier request_id],
+              label: 'Load preset',
+              error_message: 'Load preset payload must be a JSON object.'
+            )
+            request_id = validate_optional_request_id(envelope[:request_id])
+            kind = normalize_preset_kind!(envelope[:kind])
+            identifier = require_preset_identifier!(envelope[:identifier])
+            record = preset_store.get(kind, identifier)
+            if record.nil?
+              dispatch(
+                'onUserPresetLoaded',
+                {
+                  ok: false,
+                  kind: kind,
+                  identifier: identifier,
+                  request_id: request_id,
+                  preset: nil,
+                  spec: nil,
+                  message: "Preset \"#{identifier}\" was not found."
+                }
+              )
+              return
+            end
+
+            dispatch(
+              'onUserPresetLoaded',
+              {
+                ok: true,
+                kind: kind,
+                identifier: identifier,
+                request_id: request_id,
+                preset: {
+                  id: record[:id],
+                  name: record[:name],
+                  kind: record[:kind],
+                  updated_at: record[:updated_at]
+                },
+                spec: record[:spec_hash],
+                message: "Loaded #{kind} preset \"#{record[:name]}\"."
+              }
+            )
+          rescue Core::Library::LibraryError, JSON::ParserError, ArgumentError => e
+            dispatch_user_preset_load_error(kind: kind, identifier: identifier, request_id: request_id, message: e.message)
+          rescue StandardError => e
+            dispatch_user_preset_load_error(
+              kind: kind,
+              identifier: identifier,
+              request_id: request_id,
+              message: "Unexpected error loading preset: #{e.message}"
+            )
+          end
+
+          def handle_delete_user_preset(raw_payload)
+            request_id = nil
+            kind = nil
+            identifier = nil
+            envelope = parse_required_envelope(
+              raw_payload,
+              allowed_keys: %i[kind identifier request_id],
+              label: 'Delete preset',
+              error_message: 'Delete preset payload must be a JSON object.'
+            )
+            request_id = validate_optional_request_id(envelope[:request_id])
+            kind = normalize_preset_kind!(envelope[:kind])
+            identifier = require_preset_identifier!(envelope[:identifier])
+            deleted = preset_store.delete(kind, identifier)
+            unless deleted
+              dispatch(
+                'onUserPresets',
+                {
+                  ok: false,
+                  action: 'delete',
+                  kind: kind,
+                  identifier: identifier,
+                  deleted: false,
+                  request_id: request_id,
+                  presets: safe_user_presets_payload,
+                  message: "Preset \"#{identifier}\" was not found."
+                }
+              )
+              return
+            end
+
+            dispatch(
+              'onUserPresets',
+              {
+                ok: true,
+                action: 'delete',
+                kind: kind,
+                identifier: identifier,
+                deleted: true,
+                request_id: request_id,
+                presets: current_user_presets_payload,
+                message: "Deleted #{kind} preset."
+              }
+            )
+          rescue Core::Library::LibraryError, JSON::ParserError, ArgumentError => e
+            dispatch(
+              'onUserPresets',
+              {
+                ok: false,
+                action: 'delete',
+                kind: kind,
+                identifier: identifier,
+                deleted: false,
+                request_id: request_id,
+                presets: safe_user_presets_payload,
+                message: e.message
+              }
+            )
+          rescue StandardError => e
+            dispatch(
+              'onUserPresets',
+              {
+                ok: false,
+                action: 'delete',
+                kind: kind,
+                identifier: identifier,
+                deleted: false,
+                request_id: request_id,
+                presets: safe_user_presets_payload,
+                message: "Unexpected error deleting preset: #{e.message}"
+              }
+            )
+          end
+
+          def handle_export_user_presets(raw_payload = nil)
+            request_id = nil
+            envelope = parse_optional_envelope(
+              raw_payload,
+              allowed_keys: %i[request_id kinds],
+              label: 'Export presets',
+              error_message: 'Export payload must be a JSON object.'
+            )
+            request_id = validate_optional_request_id(envelope[:request_id])
+            kinds = normalize_export_kinds!(envelope[:kinds])
+            path = ::UI.savepanel('Export Profile Assembly Presets', '', 'profile_assembly_presets.json')
+            if path.nil? || !path.is_a?(String) || path.strip.empty?
+              dispatch(
+                'onLibraryActionResult',
+                {
+                  ok: true,
+                  action: 'export',
+                  cancelled: true,
+                  request_id: request_id,
+                  message: 'Export cancelled.'
+                }
+              )
+              return
+            end
+
+            bundle = preset_store.export_bundle(path, kinds: kinds)
+            profile_count = bundle['profiles'].size
+            assembly_count = bundle['assemblies'].size
+            dispatch(
+              'onLibraryActionResult',
+              {
+                ok: true,
+                action: 'export',
+                cancelled: false,
+                request_id: request_id,
+                path: path,
+                profile_count: profile_count,
+                assembly_count: assembly_count,
+                message: "Exported #{profile_count} profile(s) and #{assembly_count} assembly preset(s)."
+              }
+            )
+          rescue Core::Library::LibraryError, JSON::ParserError, ArgumentError => e
+            dispatch(
+              'onLibraryActionResult',
+              {
+                ok: false,
+                action: 'export',
+                cancelled: false,
+                request_id: request_id,
+                message: e.message
+              }
+            )
+          rescue StandardError => e
+            dispatch(
+              'onLibraryActionResult',
+              {
+                ok: false,
+                action: 'export',
+                cancelled: false,
+                request_id: request_id,
+                message: "Unexpected export error: #{e.message}"
+              }
+            )
+          end
+
+          def handle_import_user_presets(raw_payload = nil)
+            request_id = nil
+            on_conflict = 'skip'
+            envelope = parse_optional_envelope(
+              raw_payload,
+              allowed_keys: %i[on_conflict request_id],
+              label: 'Import presets',
+              error_message: 'Import payload must be a JSON object.'
+            )
+            request_id = validate_optional_request_id(envelope[:request_id])
+            on_conflict = normalize_conflict_mode!(envelope[:on_conflict])
+            path = ::UI.openpanel('Import Profile Assembly Presets', '', 'JSON Files|*.json||')
+            if path.nil? || !path.is_a?(String) || path.strip.empty?
+              dispatch(
+                'onLibraryActionResult',
+                {
+                  ok: true,
+                  action: 'import',
+                  cancelled: true,
+                  on_conflict: on_conflict,
+                  request_id: request_id,
+                  message: 'Import cancelled.'
+                }
+              )
+              return
+            end
+
+            summary = preset_store.import_bundle(path, on_conflict: on_conflict)
+            refreshed = safe_user_presets_payload
+            err_count = summary[:errors].size
+            base_msg = "Imported #{summary[:imported]}, overwritten #{summary[:overwritten]}, " \
+                       "renamed #{summary[:renamed]}, skipped #{summary[:skipped]}."
+            msg = err_count.positive? ? "#{base_msg} (#{err_count} entry error(s).)" : base_msg
+
+            dispatch(
+              'onUserPresets',
+              {
+                ok: true,
+                action: 'import_refresh',
+                kind: nil,
+                request_id: nil,
+                presets: refreshed,
+                message: 'User presets refreshed after import.'
+              }
+            )
+            dispatch(
+              'onLibraryActionResult',
+              {
+                ok: true,
+                action: 'import',
+                cancelled: false,
+                on_conflict: on_conflict,
+                request_id: request_id,
+                path: path,
+                summary: summary,
+                presets: refreshed,
+                message: msg
+              }
+            )
+          rescue Core::Library::LibraryError, JSON::ParserError, ArgumentError => e
+            dispatch(
+              'onLibraryActionResult',
+              {
+                ok: false,
+                action: 'import',
+                cancelled: false,
+                on_conflict: on_conflict,
+                request_id: request_id,
+                message: e.message
+              }
+            )
+          rescue StandardError => e
+            dispatch(
+              'onLibraryActionResult',
+              {
+                ok: false,
+                action: 'import',
+                cancelled: false,
+                on_conflict: on_conflict,
+                request_id: request_id,
+                message: "Unexpected import error: #{e.message}"
+              }
+            )
+          end
+
+          def dispatch_user_presets_error(action:, kind:, request_id:, message:)
+            dispatch(
+              'onUserPresets',
+              {
+                ok: false,
+                action: action,
+                kind: kind,
+                request_id: request_id,
+                presets: safe_user_presets_payload,
+                message: message
+              }
+            )
+          end
+
+          def dispatch_user_preset_load_error(kind:, identifier:, request_id:, message:)
+            dispatch(
+              'onUserPresetLoaded',
+              {
+                ok: false,
+                kind: kind,
+                identifier: identifier,
+                request_id: request_id,
+                preset: nil,
+                spec: nil,
+                message: message
+              }
+            )
+          end
+
+          def parse_optional_envelope(raw_payload, allowed_keys:, label:, error_message:)
+            return {} if raw_payload.nil?
+            return { request_id: raw_payload } if raw_payload.is_a?(Integer) && allowed_keys.include?(:request_id)
+            return {} if raw_payload.is_a?(String) && raw_payload.strip.empty?
+
+            parse_required_envelope(
+              raw_payload,
+              allowed_keys: allowed_keys,
+              label: label,
+              error_message: error_message
+            )
+          end
+
+          def parse_required_envelope(raw_payload, allowed_keys:, label:, error_message:)
+            raw_hash = parse_json_hash(raw_payload, error_message)
+            envelope = Core::Schema::AssemblySpec::Coercion.symbolize_hash(raw_hash, label)
+            Core::Schema::AssemblySpec::Coercion.reject_unknown_keys!(envelope, allowed_keys, label.downcase)
+            envelope
+          end
+
+          def normalize_draw_mode!(raw_mode)
+            value = raw_mode.is_a?(Symbol) ? raw_mode.to_s : raw_mode
+            unless value.is_a?(String) && %w[profile assembly].include?(value)
+              raise ArgumentError, "Draw mode must be 'profile' or 'assembly'."
+            end
+
+            value
+          end
+
+          def normalize_preset_kind!(raw_kind)
+            value = raw_kind.is_a?(Symbol) ? raw_kind.to_s : raw_kind
+            unless value.is_a?(String) && Core::Library::PresetStore::VALID_KINDS.include?(value)
+              raise ArgumentError, "Unsupported preset kind: #{raw_kind.inspect}"
+            end
+
+            value
+          end
+
+          def normalize_export_kinds!(raw_kinds)
+            return Core::Library::PresetStore::VALID_KINDS if raw_kinds.nil?
+
+            unless raw_kinds.is_a?(Array) && !raw_kinds.empty?
+              raise ArgumentError, 'Export kinds must be a non-empty array.'
+            end
+
+            raw_kinds.map { |item| normalize_preset_kind!(item) }.uniq
+          end
+
+          def normalize_conflict_mode!(raw_mode)
+            return 'skip' if raw_mode.nil?
+
+            value = raw_mode.is_a?(Symbol) ? raw_mode.to_s : raw_mode
+            unless value.is_a?(String) && Core::Library::PresetStore::CONFLICT_MODES.include?(value)
+              raise ArgumentError, "Unsupported conflict mode: #{raw_mode.inspect}"
+            end
+
+            value
+          end
+
+          def require_preset_identifier!(raw_id)
+            unless raw_id.is_a?(String) && !raw_id.strip.empty?
+              raise ArgumentError, 'Preset identifier must be a non-empty String.'
+            end
+
+            raw_id
+          end
+
+          def parse_preset_spec_hash(raw_spec)
+            parse_json_hash(raw_spec, 'Preset spec must be a JSON object.')
           end
 
           def parse_payload(raw_payload)

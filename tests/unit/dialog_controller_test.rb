@@ -1,7 +1,9 @@
 # frozen_string_literal: true
 
 require 'minitest/autorun'
+require 'fileutils'
 require 'json'
+require 'tmpdir'
 
 src_root = File.expand_path('../../src', __dir__)
 $LOAD_PATH.unshift(src_root) unless $LOAD_PATH.include?(src_root)
@@ -230,6 +232,15 @@ unless defined?(Geom::Vector3d)
   Z_AXIS = Geom::Vector3d.new(0, 0, 1) unless defined?(Z_AXIS)
 end
 
+VK_RIGHT = 39 unless defined?(VK_RIGHT)
+VK_LEFT = 37 unless defined?(VK_LEFT)
+VK_UP = 38 unless defined?(VK_UP)
+CONSTRAIN_MODIFIER_KEY = 16 unless defined?(CONSTRAIN_MODIFIER_KEY)
+GL_LINE_STRIP = 3 unless defined?(GL_LINE_STRIP)
+SB_PROMPT = 0 unless defined?(SB_PROMPT)
+SB_VCB_LABEL = 1 unless defined?(SB_VCB_LABEL)
+SB_VCB_VALUE = 2 unless defined?(SB_VCB_VALUE)
+
 unless defined?(Sketchup)
   module Sketchup; end
 end
@@ -253,8 +264,33 @@ end
 module Sketchup
   Model = Class.new unless const_defined?(:Model, false)
   Edge = Class.new unless const_defined?(:Edge, false)
+  Face = Class.new unless const_defined?(:Face, false)
   Entities = Class.new unless const_defined?(:Entities, false)
   ComponentDefinition = Class.new unless const_defined?(:ComponentDefinition, false)
+
+  unless const_defined?(:InputPoint, false)
+    class InputPoint
+      attr_reader :position
+
+      def initialize(point = nil)
+        @position = point
+      end
+
+      def clear
+        @position = nil
+      end
+
+      def valid?
+        !@position.nil?
+      end
+
+      alias display? valid?
+
+      def tooltip
+        valid? ? 'Endpoint' : ''
+      end
+    end
+  end
 end
 
 unless Sketchup.const_defined?(:Group, false)
@@ -287,6 +323,18 @@ module UI
       STYLE_DIALOG = 0 unless const_defined?(:STYLE_DIALOG, false)
     end
   end
+
+  unless respond_to?(:openpanel)
+    def self.openpanel(*_args)
+      nil
+    end
+  end
+
+  unless respond_to?(:savepanel)
+    def self.savepanel(*_args)
+      nil
+    end
+  end
 end
 
 require 'dev_profile_assembly/ui/dialog_controller'
@@ -298,10 +346,27 @@ class DialogControllerTest < Minitest::Test
   AttributeStore = DevName::ProfileAssembly::Core::Schema::AttributeStore
   Builder = DevName::ProfileAssembly::Core::Builder
   AssemblyBuilder = DevName::ProfileAssembly::Core::AssemblyBuilder
+  PresetStore = DevName::ProfileAssembly::Core::Library::PresetStore
+  PathDrawTool = DevName::ProfileAssembly::UI::Tools::PathDrawTool
   PathError = DevName::ProfileAssembly::Core::Geometry::PathError
   GeometryError = DevName::ProfileAssembly::Core::Geometry::GeometryError
 
   FakeVertex = Struct.new(:position)
+  FakeLoop = Struct.new(:vertices)
+
+  class FakeFace < Sketchup::Face
+    attr_reader :outer_loop, :loops
+
+    def initialize(points, valid: true, holes: 0)
+      @outer_loop = FakeLoop.new(points.map { |point| FakeVertex.new(point) })
+      @loops = [@outer_loop] + Array.new(holes)
+      @valid = valid
+    end
+
+    def valid?
+      @valid
+    end
+  end
 
   class FakeEdge < Sketchup::Edge
     attr_reader :start, :end
@@ -352,11 +417,17 @@ class DialogControllerTest < Minitest::Test
 
   class FakeModel < Sketchup::Model
     attr_accessor :selection
-    attr_reader :definitions
+    attr_reader :definitions, :selected_tools
 
     def initialize(selection: [], definitions: [])
       @selection = selection
       @definitions = definitions
+      @selected_tools = []
+    end
+
+    def select_tool(tool)
+      @selected_tools << tool
+      tool
     end
   end
 
@@ -439,7 +510,11 @@ class DialogControllerTest < Minitest::Test
     @restorers = []
     @dialogs = []
     @model = FakeModel.new
+    @preset_tmpdir = Dir.mktmpdir('dialog-controller-presets')
+    @outside_tmpdirs = []
+    @preset_store = PresetStore.new(base_dir: @preset_tmpdir)
     DialogController.close
+    DialogController.preset_store = @preset_store
 
     test_case = self
     stub_singleton(::UI::HtmlDialog, :new) do |**opts|
@@ -452,8 +527,19 @@ class DialogControllerTest < Minitest::Test
 
   def teardown
     DialogController.close
+    DialogController.preset_store = nil
   ensure
     @restorers.reverse_each(&:call)
+    FileUtils.rm_rf(@preset_tmpdir) if @preset_tmpdir && Dir.exist?(@preset_tmpdir)
+    @outside_tmpdirs.each do |dir|
+      FileUtils.rm_rf(dir) if dir && Dir.exist?(dir)
+    end
+  end
+
+  def make_outside_tmpdir
+    dir = Dir.mktmpdir('dialog-controller-outside')
+    @outside_tmpdirs << dir
+    dir
   end
 
   def stub_singleton(target, method_name, &replacement)
@@ -1157,5 +1243,532 @@ class DialogControllerTest < Minitest::Test
     ].each do |callback_name|
       assert_includes html, "'#{callback_name}'"
     end
+  end
+
+  def test_initial_payload_includes_user_presets_and_falls_back_on_store_error
+    @preset_store.save('profile', 'My L-Angle', ProfileSpec.new(preset: 'l_angle', width_mm: 80, height_mm: 120))
+    @preset_store.save('assembly', 'Custom Rail', AssemblySpec.preset('simple_railing'))
+
+    dialog = open_ready_dialog
+    payload = dialog.last_dispatch[:payload]
+
+    assert_equal %w[skip overwrite rename], payload['preset_conflict_modes']
+    assert_equal ['My L-Angle'], payload.dig('user_presets', 'profile').map { |item| item['name'] }
+    assert_equal ['Custom Rail'], payload.dig('user_presets', 'assembly').map { |item| item['name'] }
+
+    broken_store = Object.new
+    broken_store.define_singleton_method(:list) { |_kind| raise PresetStore::LibraryError, 'Corrupt index' }
+    DialogController.close
+    DialogController.preset_store = broken_store
+
+    reopened = open_ready_dialog
+    fallback_payload = reopened.last_dispatch[:payload]
+    assert_equal({ 'profile' => [], 'assembly' => [] }, fallback_payload['user_presets'])
+  end
+
+  def test_start_draw_path_profile_and_assembly_lifecycle_and_fail_fast_errors
+    dialog = open_ready_dialog
+    assert_empty @model.selected_tools
+
+    # 1. Profile mode happy path & tool callbacks
+    profile_hash = ProfileSpec.new(profile_name: 'Draw L', preset: 'l_angle', width_mm: 90, height_mm: 140).to_h
+    dialog.trigger(
+      'start_draw_path',
+      JSON.generate({ mode: 'profile', spec: profile_hash, request_id: 11 })
+    )
+    assert_equal 1, @model.selected_tools.size
+    profile_tool = @model.selected_tools.last
+    assert_kind_of PathDrawTool, profile_tool
+
+    start_msg = dialog.last_dispatch
+    assert_equal 'onToolStatus', start_msg[:handler]
+    assert start_msg[:payload]['ok']
+    assert start_msg[:payload]['active']
+    assert_equal 'active', start_msg[:payload]['status']
+    assert_equal 'profile', start_msg[:payload]['mode']
+    assert_equal 11, start_msg[:payload]['request_id']
+
+    profile_result = {
+      group: FakeGroup.new(name: 'Profile Assembly: Draw L', entity_id: 501),
+      face_count: 16,
+      edge_count: 24,
+      closed: false
+    }
+    profile_tool.instance_variable_get(:@on_complete).call(profile_result)
+    status_msg, build_msg = dialog.dispatches.last(2)
+    assert_equal 'onToolStatus', status_msg[:handler]
+    assert status_msg[:payload]['ok']
+    assert_equal 'completed', status_msg[:payload]['status']
+    assert_equal 11, status_msg[:payload]['request_id']
+    assert_equal 'Profile Assembly: Draw L', status_msg[:payload]['group_name']
+
+    assert_equal 'onBuildResult', build_msg[:handler]
+    assert build_msg[:payload]['ok']
+    assert_equal 'profile', build_msg[:payload]['mode']
+    assert_equal 'draw_path', build_msg[:payload]['action']
+    assert_equal 16, build_msg[:payload]['face_count']
+
+    profile_tool.instance_variable_get(:@on_error).call('180-degree reversal in path is not supported.')
+    err_tool_msg, err_build_msg = dialog.dispatches.last(2)
+    assert_equal 'onToolStatus', err_tool_msg[:handler]
+    refute err_tool_msg[:payload]['ok']
+    assert_equal 'error', err_tool_msg[:payload]['status']
+    assert_equal 11, err_tool_msg[:payload]['request_id']
+    assert_equal 'onBuildResult', err_build_msg[:handler]
+    refute err_build_msg[:payload]['ok']
+    assert_equal 'draw_path', err_build_msg[:payload]['action']
+
+    profile_tool.instance_variable_get(:@on_cancel).call(:escape)
+    cancel_msg = dialog.last_dispatch
+    assert_equal 'onToolStatus', cancel_msg[:handler]
+    assert cancel_msg[:payload]['ok']
+    refute cancel_msg[:payload]['active']
+    assert_equal 'cancelled', cancel_msg[:payload]['status']
+    assert_equal 'escape', cancel_msg[:payload]['reason']
+    assert_equal 11, cancel_msg[:payload]['request_id']
+
+    # 2. Assembly mode happy path
+    asm_hash = AssemblySpec.preset('fence_panel').to_h
+    dialog.trigger(
+      'start_draw_path',
+      JSON.generate({ mode: 'assembly', spec: asm_hash, request_id: 12 })
+    )
+    assert_equal 2, @model.selected_tools.size
+    asm_tool = @model.selected_tools.last
+    assert_kind_of PathDrawTool, asm_tool
+    assert_equal 'assembly', dialog.last_dispatch[:payload]['mode']
+
+    asm_tool.instance_variable_get(:@on_complete).call(
+      group: FakeGroup.new(name: 'Assembly: Fence Panel', entity_id: 601),
+      profile_count: 1,
+      component_count: 3,
+      span_count: 2,
+      face_count: 48,
+      closed: true,
+      schema_version: '2.0'
+    )
+    asm_tool_msg, asm_build_msg = dialog.dispatches.last(2)
+    assert_equal 'onToolStatus', asm_tool_msg[:handler]
+    assert_equal 'completed', asm_tool_msg[:payload]['status']
+    assert_equal 'assembly', asm_tool_msg[:payload]['mode']
+    assert_equal 12, asm_tool_msg[:payload]['request_id']
+    assert_equal 'onBuildResult', asm_build_msg[:handler]
+    assert asm_build_msg[:payload]['ok']
+    assert_equal 'assembly', asm_build_msg[:payload]['mode']
+    assert_equal 'draw_path', asm_build_msg[:payload]['action']
+    assert_equal '2.0', asm_build_msg[:payload]['schema_version']
+
+    # 3. Fail-fast validation & missing model errors
+    bad_cases = [
+      JSON.generate({ mode: 'unknown', spec: profile_hash, request_id: 13 }),
+      JSON.generate({ mode: 'profile', request_id: 14 }),
+      JSON.generate({ mode: 'profile', spec: profile_hash.merge('width_mm' => -5), request_id: 15 }),
+      JSON.generate({ mode: 'assembly', spec: { 'assembly_name' => 'Empty' }, request_id: 16 }),
+      JSON.generate({ mode: 'profile', spec: profile_hash, extra: true }),
+      '{bad_json'
+    ]
+    bad_cases.each do |payload|
+      dialog.trigger('start_draw_path', payload)
+      err = dialog.last_dispatch
+      assert_equal 'onToolStatus', err[:handler]
+      refute err[:payload]['ok']
+      refute err[:payload]['active']
+      assert_equal 'error', err[:payload]['status']
+    end
+    assert_equal 2, @model.selected_tools.size
+
+    @model = nil
+    dialog.trigger('start_draw_path', JSON.generate({ mode: 'profile', spec: profile_hash, request_id: 17 }))
+    no_model_err = dialog.last_dispatch
+    refute no_model_err[:payload]['ok']
+    assert_equal 17, no_model_err[:payload]['request_id']
+
+    # 4. Stale dialog isolation for tool callbacks after close/reopen
+    @model = FakeModel.new
+    dialog.simulate_window_x_close
+    new_dialog = open_ready_dialog
+    before = new_dialog.scripts.size
+    profile_tool.instance_variable_get(:@on_complete).call(profile_result)
+    profile_tool.instance_variable_get(:@on_cancel).call(:escape)
+    profile_tool.instance_variable_get(:@on_error).call('late error')
+    assert_equal before, new_dialog.scripts.size
+  end
+
+  def test_pick_face_profile_happy_path_and_fail_fast_errors
+    dialog = open_ready_dialog
+    l_face = FakeFace.new(
+      [
+        pt(0, 0, 0),
+        pt(80, 0, 0),
+        pt(80, 0, 10),
+        pt(20, 0, 10),
+        pt(20, 0, 50),
+        pt(0, 0, 50)
+      ]
+    )
+    @model = FakeModel.new(selection: [FakeEdge.new(pt(0, 0, 0), pt(100, 0, 0)), l_face])
+
+    dialog.trigger('pick_face_profile')
+    msg = dialog.last_dispatch
+    assert_equal 'onFaceProfilePicked', msg[:handler]
+    payload = msg[:payload]
+    assert payload['ok']
+    assert_nil payload['request_id']
+    assert_in_delta 80.0, payload['width_mm'], 0.01
+    assert_in_delta 50.0, payload['height_mm'], 0.01
+    assert_equal 6, payload['vertex_count']
+    assert_kind_of Integer, payload['vertex_count']
+    spec = ProfileSpec.new(
+      preset: 'custom',
+      points_mm: payload['points_mm'],
+      width_mm: payload['width_mm'],
+      height_mm: payload['height_mm']
+    )
+    assert spec.valid?
+
+    dialog.trigger('pick_face_profile', JSON.generate({ request_id: 33 }))
+    req_msg = dialog.last_dispatch
+    assert_equal 'onFaceProfilePicked', req_msg[:handler]
+    assert req_msg[:payload]['ok']
+    assert_equal 33, req_msg[:payload]['request_id']
+
+    # Fail-fast cases
+    hole_face = FakeFace.new([pt(0, 0, 0), pt(50, 0, 0), pt(50, 40, 0), pt(0, 40, 0)], holes: 1)
+    [
+      FakeModel.new(selection: []),
+      FakeModel.new(selection: [l_face, FakeFace.new([pt(0, 0, 0), pt(40, 0, 0), pt(40, 40, 0)])]),
+      FakeModel.new(selection: [hole_face]),
+      nil
+    ].each_with_index do |bad_model, idx|
+      @model = bad_model
+      dialog.trigger('pick_face_profile', JSON.generate({ request_id: 40 + idx }))
+      err = dialog.last_dispatch
+      assert_equal 'onFaceProfilePicked', err[:handler]
+      refute err[:payload]['ok']
+      assert_equal 40 + idx, err[:payload]['request_id']
+      refute_empty err[:payload]['message']
+    end
+
+    @model = FakeModel.new(selection: [l_face])
+    ['{bad_json', JSON.generate({ request_id: 'bad' }), JSON.generate({ extra: 1 })].each do |bad_req|
+      dialog.trigger('pick_face_profile', bad_req)
+      err = dialog.last_dispatch
+      assert_equal 'onFaceProfilePicked', err[:handler]
+      refute err[:payload]['ok']
+    end
+  end
+
+  def test_user_preset_crud_callbacks_profile_and_assembly_via_tmpdir
+    dialog = open_ready_dialog
+    assert_equal File.expand_path(@preset_tmpdir), DialogController.preset_store.base_dir
+
+    custom_profile = ProfileSpec.new(
+      profile_name: 'Custom L <b>120</b>',
+      preset: 'custom',
+      points_mm: [[0, 0], [120, 0], [120, 25], [25, 25], [25, 100], [0, 100]],
+      width_mm: 120.0,
+      height_mm: 100.0
+    ).to_h
+
+    # Save profile preset
+    dialog.trigger(
+      'save_user_preset',
+      JSON.generate({ kind: 'profile', name: 'Custom L <b>120</b>', spec: custom_profile, request_id: 101 })
+    )
+    save_msg = dialog.last_dispatch
+    assert_equal 'onUserPresets', save_msg[:handler]
+    assert save_msg[:payload]['ok']
+    assert_equal 'save', save_msg[:payload]['action']
+    assert_equal 'profile', save_msg[:payload]['kind']
+    assert_equal 101, save_msg[:payload]['request_id']
+    saved_id = save_msg[:payload].dig('saved', 'id')
+    refute_empty saved_id
+    assert_equal 'Custom L <b>120</b>', save_msg[:payload].dig('saved', 'name')
+    assert_equal [saved_id], save_msg[:payload].dig('presets', 'profile').map { |item| item['id'] }
+
+    # List presets
+    dialog.trigger('list_user_presets', JSON.generate({ kind: 'profile', request_id: 102 }))
+    list_msg = dialog.last_dispatch
+    assert_equal 'onUserPresets', list_msg[:handler]
+    assert list_msg[:payload]['ok']
+    assert_equal 'list', list_msg[:payload]['action']
+    assert_equal 102, list_msg[:payload]['request_id']
+    assert_equal 1, list_msg[:payload].dig('presets', 'profile').size
+
+    # Load profile preset by ID
+    dialog.trigger(
+      'load_user_preset',
+      JSON.generate({ kind: 'profile', identifier: saved_id, request_id: 103 })
+    )
+    load_msg = dialog.last_dispatch
+    assert_equal 'onUserPresetLoaded', load_msg[:handler]
+    assert load_msg[:payload]['ok']
+    assert_equal 'profile', load_msg[:payload]['kind']
+    assert_equal 103, load_msg[:payload]['request_id']
+    assert_equal 'custom', load_msg[:payload].dig('spec', 'preset')
+    assert_equal [[0.0, 0.0], [120.0, 0.0], [120.0, 25.0], [25.0, 25.0], [25.0, 100.0], [0.0, 100.0]],
+                 load_msg[:payload].dig('spec', 'points_mm')
+
+    # Save & load assembly preset preserving optional profile_spec on non-custom span
+    optional_profile = ProfileSpec.new(profile_name: 'Optional', preset: 'l_angle', width_mm: 40, height_mm: 60)
+    asm_spec = AssemblySpec.new(
+      assembly_name: 'Bridge Rail',
+      component_members: [DevName::ProfileAssembly::Core::Schema::ComponentMemberSpec.new(member_name: 'Post')],
+      span_members: [
+        DevName::ProfileAssembly::Core::Schema::SpanMemberSpec.new(
+          member_name: 'Panel',
+          span_type: 'panel',
+          source_component_member: 'Post',
+          profile_spec: optional_profile
+        )
+      ]
+    ).to_h
+    dialog.trigger(
+      'save_user_preset',
+      JSON.generate({ kind: 'assembly', name: 'Bridge Rail', spec: asm_spec, request_id: 104 })
+    )
+    asm_save = dialog.last_dispatch
+    assert asm_save[:payload]['ok']
+    asm_id = asm_save[:payload].dig('saved', 'id')
+
+    dialog.trigger(
+      'load_user_preset',
+      JSON.generate({ kind: 'assembly', identifier: 'Bridge Rail', request_id: 105 })
+    )
+    asm_load = dialog.last_dispatch
+    assert_equal 'onUserPresetLoaded', asm_load[:handler]
+    assert asm_load[:payload]['ok']
+    assert_equal optional_profile.to_h, asm_load[:payload].dig('spec', 'span_members', 0, 'profile_spec')
+
+    # Delete profile preset & confirm missing after deletion
+    dialog.trigger(
+      'delete_user_preset',
+      JSON.generate({ kind: 'profile', identifier: saved_id, request_id: 106 })
+    )
+    del_msg = dialog.last_dispatch
+    assert_equal 'onUserPresets', del_msg[:handler]
+    assert del_msg[:payload]['ok']
+    assert_equal 'delete', del_msg[:payload]['action']
+    assert del_msg[:payload]['deleted']
+    assert_equal 106, del_msg[:payload]['request_id']
+    assert_empty del_msg[:payload].dig('presets', 'profile')
+
+    dialog.trigger(
+      'load_user_preset',
+      JSON.generate({ kind: 'profile', identifier: saved_id, request_id: 107 })
+    )
+    missing_msg = dialog.last_dispatch
+    assert_equal 'onUserPresetLoaded', missing_msg[:handler]
+    refute missing_msg[:payload]['ok']
+    assert_nil missing_msg[:payload]['spec']
+    assert_equal 107, missing_msg[:payload]['request_id']
+
+    # Fail-fast & path traversal rejections
+    dialog.trigger('save_user_preset', JSON.generate({ kind: 'invalid', name: 'X', spec: custom_profile, request_id: 108 }))
+    refute dialog.last_dispatch[:payload]['ok']
+    assert_equal 108, dialog.last_dispatch[:payload]['request_id']
+
+    dialog.trigger('save_user_preset', JSON.generate({ kind: 'profile', name: '  ', spec: custom_profile, request_id: 109 }))
+    refute dialog.last_dispatch[:payload]['ok']
+
+    dialog.trigger(
+      'save_user_preset',
+      JSON.generate({ kind: 'profile', name: 'Bad', spec: custom_profile.merge('width_mm' => -1), request_id: 110 })
+    )
+    refute dialog.last_dispatch[:payload]['ok']
+
+    dialog.trigger('load_user_preset', JSON.generate({ kind: 'assembly', identifier: '../outside', request_id: 111 }))
+    refute dialog.last_dispatch[:payload]['ok']
+
+    dialog.trigger('delete_user_preset', JSON.generate({ kind: 'assembly', identifier: '../outside', request_id: 112 }))
+    refute dialog.last_dispatch[:payload]['ok']
+    refute dialog.last_dispatch[:payload]['deleted']
+    assert_equal [asm_id], @preset_store.list('assembly').map { |item| item[:id] }
+  end
+
+  def test_export_and_import_user_presets_with_native_panel_stubs
+    dialog = open_ready_dialog
+    outside_dir = make_outside_tmpdir
+    export_path = File.join(outside_dir, 'exported_presets.json')
+
+    @preset_store.save('profile', 'Corner Curb', ProfileSpec.new(profile_name: 'Corner Curb', width_mm: 75, height_mm: 150))
+    @preset_store.save('assembly', 'Yard Railing', AssemblySpec.preset('simple_railing'))
+
+    # 1. Export cancel (nil and empty string)
+    [nil, '   '].each_with_index do |cancel_val, idx|
+      stub_singleton(::UI, :savepanel) { |*_args| cancel_val }
+      dialog.trigger('export_user_presets', JSON.generate({ request_id: 200 + idx }))
+      msg = dialog.last_dispatch
+      assert_equal 'onLibraryActionResult', msg[:handler]
+      assert msg[:payload]['ok']
+      assert_equal 'export', msg[:payload]['action']
+      assert msg[:payload]['cancelled']
+      assert_equal 200 + idx, msg[:payload]['request_id']
+    end
+
+    # 2. Export happy path
+    savepanel_args = []
+    stub_singleton(::UI, :savepanel) do |*args|
+      savepanel_args << args
+      export_path
+    end
+    dialog.trigger('export_user_presets', JSON.generate({ request_id: 202 }))
+    exp_msg = dialog.last_dispatch
+    assert_equal 'onLibraryActionResult', exp_msg[:handler]
+    assert exp_msg[:payload]['ok']
+    refute exp_msg[:payload]['cancelled']
+    assert_equal export_path, exp_msg[:payload]['path']
+    assert_equal 1, exp_msg[:payload]['profile_count']
+    assert_equal 1, exp_msg[:payload]['assembly_count']
+    assert_equal 202, exp_msg[:payload]['request_id']
+    assert_equal [['Export Profile Assembly Presets', '', 'profile_assembly_presets.json']], savepanel_args
+    assert File.exist?(export_path)
+
+    # 3. Import fail-fast invalid on_conflict before opening native dialog
+    openpanel_calls = 0
+    stub_singleton(::UI, :openpanel) do |*_args|
+      openpanel_calls += 1
+      export_path
+    end
+    dialog.trigger('import_user_presets', JSON.generate({ on_conflict: 'explode', request_id: 203 }))
+    bad_mode_msg = dialog.last_dispatch
+    assert_equal 'onLibraryActionResult', bad_mode_msg[:handler]
+    refute bad_mode_msg[:payload]['ok']
+    assert_equal 203, bad_mode_msg[:payload]['request_id']
+    assert_equal 0, openpanel_calls
+
+    # 4. Import cancel
+    stub_singleton(::UI, :openpanel) { |*_args| nil }
+    dialog.trigger('import_user_presets', JSON.generate({ on_conflict: 'skip', request_id: 204 }))
+    imp_cancel = dialog.last_dispatch
+    assert imp_cancel[:payload]['ok']
+    assert imp_cancel[:payload]['cancelled']
+    assert_equal 'import', imp_cancel[:payload]['action']
+
+    # 5. Import skip -> rename -> overwrite
+    openpanel_args = []
+    stub_singleton(::UI, :openpanel) do |*args|
+      openpanel_args << args
+      export_path
+    end
+
+    dialog.trigger('import_user_presets', JSON.generate({ on_conflict: 'skip', request_id: 205 }))
+    refresh_msg, skip_msg = dialog.dispatches.last(2)
+    assert_equal 'onUserPresets', refresh_msg[:handler]
+    assert_equal 'import_refresh', refresh_msg[:payload]['action']
+    assert_nil refresh_msg[:payload]['request_id']
+    assert_equal 'onLibraryActionResult', skip_msg[:handler]
+    assert skip_msg[:payload]['ok']
+    refute skip_msg[:payload]['cancelled']
+    assert_equal 2, skip_msg[:payload].dig('summary', 'skipped')
+    assert_equal [['Import Profile Assembly Presets', '', 'JSON Files|*.json||']], openpanel_args
+
+    dialog.trigger('import_user_presets', JSON.generate({ on_conflict: 'rename', request_id: 206 }))
+    rename_refresh, rename_msg = dialog.dispatches.last(2)
+    assert_equal 'onUserPresets', rename_refresh[:handler]
+    assert_equal 2, rename_msg[:payload].dig('summary', 'renamed')
+    assert_equal 2, rename_refresh[:payload].dig('presets', 'profile').size
+    assert_equal 2, rename_refresh[:payload].dig('presets', 'assembly').size
+
+    dialog.trigger('import_user_presets', JSON.generate({ on_conflict: 'overwrite', request_id: 207 }))
+    _ow_refresh, ow_msg = dialog.dispatches.last(2)
+    assert ow_msg[:payload]['ok']
+    assert_equal 2, ow_msg[:payload].dig('summary', 'overwritten')
+
+    # 6. Import corrupt bundle JSON
+    corrupt_path = File.join(outside_dir, 'corrupt.json')
+    File.write(corrupt_path, '{broken_json')
+    stub_singleton(::UI, :openpanel) { |*_args| corrupt_path }
+    dialog.trigger('import_user_presets', JSON.generate({ on_conflict: 'skip', request_id: 208 }))
+    corrupt_msg = dialog.last_dispatch
+    assert_equal 'onLibraryActionResult', corrupt_msg[:handler]
+    refute corrupt_msg[:payload]['ok']
+    refute corrupt_msg[:payload]['cancelled']
+    assert_equal 208, corrupt_msg[:payload]['request_id']
+  end
+
+  def test_stale_dialog_and_pre_ready_block_all_m3_callbacks
+    d1 = DialogController.show
+    panel_calls = 0
+    stub_singleton(::UI, :openpanel) { |*_args| panel_calls += 1; nil }
+    stub_singleton(::UI, :savepanel) { |*_args| panel_calls += 1; nil }
+
+    profile_hash = ProfileSpec.new.to_h
+    trigger_all_m3 = lambda do |target_dialog|
+      target_dialog.trigger('start_draw_path', JSON.generate({ mode: 'profile', spec: profile_hash, request_id: 1 }))
+      target_dialog.trigger('pick_face_profile', JSON.generate({ request_id: 2 }))
+      target_dialog.trigger('list_user_presets', JSON.generate({ kind: 'profile', request_id: 3 }))
+      target_dialog.trigger(
+        'save_user_preset',
+        JSON.generate({ kind: 'profile', name: 'Blocked', spec: profile_hash, request_id: 4 })
+      )
+      target_dialog.trigger('load_user_preset', JSON.generate({ kind: 'profile', identifier: 'blocked', request_id: 5 }))
+      target_dialog.trigger('delete_user_preset', JSON.generate({ kind: 'profile', identifier: 'blocked', request_id: 6 }))
+      target_dialog.trigger('export_user_presets', JSON.generate({ request_id: 7 }))
+      target_dialog.trigger('import_user_presets', JSON.generate({ on_conflict: 'skip', request_id: 8 }))
+    end
+
+    # Pre-ready blocked
+    trigger_all_m3.call(d1)
+    assert_empty d1.scripts
+    assert_empty @model.selected_tools
+    assert_equal 0, panel_calls
+    assert_empty @preset_store.list('profile')
+
+    # Stale dialog blocked after close + reopen
+    d1.simulate_window_x_close
+    d2 = open_ready_dialog
+    before = d2.scripts.size
+    trigger_all_m3.call(d1)
+    assert_equal before, d2.scripts.size
+    assert_empty d1.scripts
+    assert_empty @model.selected_tools
+    assert_equal 0, panel_calls
+    assert_empty @preset_store.list('profile')
+  end
+
+  def test_dialog_html_exposes_m3_callbacks_controls_and_security_guards
+    html_path = File.expand_path('../../src/dev_profile_assembly/ui/dialog.html', __dir__)
+    html = File.read(html_path, encoding: 'UTF-8')
+
+    %w[
+      start_draw_path
+      pick_face_profile
+      list_user_presets
+      save_user_preset
+      load_user_preset
+      delete_user_preset
+      export_user_presets
+      import_user_presets
+    ].each do |callback_name|
+      assert_includes html, "'#{callback_name}'"
+    end
+
+    %w[
+      pickFaceBtn
+      drawProfilePathBtn
+      drawAsmPathBtn
+      toolStatusRow
+      toolStatus
+      userPresetLibraryCard
+      libraryKindBadge
+      refreshUserPresetsBtn
+      userPresetName
+      saveUserPresetBtn
+      userPresetSelect
+      loadUserPresetBtn
+      deleteUserPresetBtn
+      importConflictMode
+      importPresetsBtn
+      exportPresetsBtn
+      libraryStatus
+    ].each do |dom_id|
+      assert_includes html, "id=\"#{dom_id}\""
+    end
+
+    assert_includes html, 'new Map('
+    assert_includes html, 'new Set('
+    assert_includes html, 'Object.prototype.hasOwnProperty.call'
+    assert_includes html, 'window.sketchup[callbackName]'
   end
 end
