@@ -3,6 +3,7 @@
 require 'minitest/autorun'
 require 'fileutils'
 require 'json'
+require 'open3'
 require 'tmpdir'
 
 src_root = File.expand_path('../../src', __dir__)
@@ -1306,6 +1307,8 @@ class DialogControllerTest < Minitest::Test
     assert build_msg[:payload]['ok']
     assert_equal 'profile', build_msg[:payload]['mode']
     assert_equal 'draw_path', build_msg[:payload]['action']
+    assert_equal 'draw_path', build_msg[:payload]['source']
+    assert_equal 11, build_msg[:payload]['tool_request_id']
     assert_equal 16, build_msg[:payload]['face_count']
 
     profile_tool.instance_variable_get(:@on_error).call('180-degree reversal in path is not supported.')
@@ -1317,6 +1320,8 @@ class DialogControllerTest < Minitest::Test
     assert_equal 'onBuildResult', err_build_msg[:handler]
     refute err_build_msg[:payload]['ok']
     assert_equal 'draw_path', err_build_msg[:payload]['action']
+    assert_equal 'draw_path', err_build_msg[:payload]['source']
+    assert_equal 11, err_build_msg[:payload]['tool_request_id']
 
     profile_tool.instance_variable_get(:@on_cancel).call(:escape)
     cancel_msg = dialog.last_dispatch
@@ -1356,6 +1361,8 @@ class DialogControllerTest < Minitest::Test
     assert asm_build_msg[:payload]['ok']
     assert_equal 'assembly', asm_build_msg[:payload]['mode']
     assert_equal 'draw_path', asm_build_msg[:payload]['action']
+    assert_equal 'draw_path', asm_build_msg[:payload]['source']
+    assert_equal 12, asm_build_msg[:payload]['tool_request_id']
     assert_equal '2.0', asm_build_msg[:payload]['schema_version']
 
     # 3. Fail-fast validation & missing model errors
@@ -1652,26 +1659,26 @@ class DialogControllerTest < Minitest::Test
       export_path
     end
 
-    dialog.trigger('import_user_presets', JSON.generate({ on_conflict: 'skip', request_id: 205 }))
-    refresh_msg, skip_msg = dialog.dispatches.last(2)
-    assert_equal 'onUserPresets', refresh_msg[:handler]
-    assert_equal 'import_refresh', refresh_msg[:payload]['action']
-    assert_nil refresh_msg[:payload]['request_id']
+    dialog.trigger('import_user_presets', JSON.generate({ on_conflict: 'skip', request_id: 205 }), 205)
+    skip_msg = dialog.last_dispatch
+    assert_equal 1, dialog.dispatches.count { |entry| entry[:handler] == 'onLibraryActionResult' && entry[:payload]['request_id'] == 205 }
+    refute dialog.dispatches.any? { |entry| entry[:handler] == 'onUserPresets' && entry[:payload]['action'] == 'import_refresh' }
     assert_equal 'onLibraryActionResult', skip_msg[:handler]
     assert skip_msg[:payload]['ok']
     refute skip_msg[:payload]['cancelled']
     assert_equal 2, skip_msg[:payload].dig('summary', 'skipped')
     assert_equal [['Import Profile Assembly Presets', '', 'JSON Files|*.json||']], openpanel_args
 
-    dialog.trigger('import_user_presets', JSON.generate({ on_conflict: 'rename', request_id: 206 }))
-    rename_refresh, rename_msg = dialog.dispatches.last(2)
-    assert_equal 'onUserPresets', rename_refresh[:handler]
+    dialog.trigger('import_user_presets', JSON.generate({ on_conflict: 'rename', request_id: 206 }), 206)
+    rename_msg = dialog.last_dispatch
+    assert_equal 'onLibraryActionResult', rename_msg[:handler]
     assert_equal 2, rename_msg[:payload].dig('summary', 'renamed')
-    assert_equal 2, rename_refresh[:payload].dig('presets', 'profile').size
-    assert_equal 2, rename_refresh[:payload].dig('presets', 'assembly').size
+    assert_equal 2, rename_msg[:payload].dig('presets', 'profile').size
+    assert_equal 2, rename_msg[:payload].dig('presets', 'assembly').size
 
-    dialog.trigger('import_user_presets', JSON.generate({ on_conflict: 'overwrite', request_id: 207 }))
-    _ow_refresh, ow_msg = dialog.dispatches.last(2)
+    dialog.trigger('import_user_presets', JSON.generate({ on_conflict: 'overwrite', request_id: 207 }), 207)
+    ow_msg = dialog.last_dispatch
+    assert_equal 'onLibraryActionResult', ow_msg[:handler]
     assert ow_msg[:payload]['ok']
     assert_equal 2, ow_msg[:payload].dig('summary', 'overwritten')
 
@@ -1770,5 +1777,436 @@ class DialogControllerTest < Minitest::Test
     assert_includes html, 'new Set('
     assert_includes html, 'Object.prototype.hasOwnProperty.call'
     assert_includes html, 'window.sketchup[callbackName]'
+    refute_includes html, 'import_refresh'
+  end
+
+  def test_save_and_delete_succeed_with_refresh_warning_when_list_fails
+    dialog = open_ready_dialog
+    profile_hash = ProfileSpec.new(profile_name: 'Saved Keep', width_mm: 75, height_mm: 150).to_h
+
+    # Save succeeds even when refreshing assembly presets list fails
+    original_list = @preset_store.method(:list)
+    @preset_store.define_singleton_method(:list) do |kind|
+      raise PresetStore::LibraryError, 'Assembly index unreadable' if kind == 'assembly'
+
+      original_list.call(kind)
+    end
+
+    dialog.trigger(
+      'save_user_preset',
+      JSON.generate({ kind: 'profile', name: 'Saved Keep', spec: profile_hash, request_id: 301 }),
+      301
+    )
+    save_msg = dialog.last_dispatch
+    assert_equal 'onUserPresets', save_msg[:handler]
+    assert save_msg[:payload]['ok']
+    assert_equal 'save', save_msg[:payload]['action']
+    assert_equal 301, save_msg[:payload]['request_id']
+    assert_equal 'Saved Keep', save_msg[:payload].dig('saved', 'name')
+    assert_equal ['Saved Keep'], save_msg[:payload].dig('presets', 'profile').map { |item| item['name'] }
+    assert_nil save_msg[:payload].dig('presets', 'assembly')
+    assert_includes save_msg[:payload]['refresh_warning'], 'Assembly index unreadable'
+    assert_includes save_msg[:payload]['message'], 'Assembly index unreadable'
+
+    # Delete succeeds even when refreshing both profile & assembly lists fails
+    saved_id = save_msg[:payload].dig('saved', 'id')
+    @preset_store.define_singleton_method(:list) do |kind|
+      raise PresetStore::LibraryError, "Disk read failure for #{kind}"
+    end
+
+    dialog.trigger(
+      'delete_user_preset',
+      JSON.generate({ kind: 'profile', identifier: saved_id, request_id: 302 }),
+      302
+    )
+    del_msg = dialog.last_dispatch
+    assert_equal 'onUserPresets', del_msg[:handler]
+    assert del_msg[:payload]['ok']
+    assert_equal 'delete', del_msg[:payload]['action']
+    assert del_msg[:payload]['deleted']
+    assert_equal 302, del_msg[:payload]['request_id']
+    assert_nil del_msg[:payload].dig('presets', 'profile')
+    assert_nil del_msg[:payload].dig('presets', 'assembly')
+    assert_includes del_msg[:payload]['refresh_warning'], 'Disk read failure'
+    assert_nil @preset_store.get('profile', saved_id)
+  end
+
+  def test_malformed_and_lone_surrogate_json_echo_separate_bridge_request_id
+    dialog = open_ready_dialog
+    lone_surrogate_json = '{"kind":"profile","name":"\ud800","spec":{},"request_id":999}'
+    broken_json = '{broken'
+
+    [
+      ['load_assembly_preset', 'onAssemblyPreset', lone_surrogate_json],
+      ['load_selected_assembly', 'onAssemblyLoaded', broken_json],
+      ['start_draw_path', 'onToolStatus', lone_surrogate_json],
+      ['pick_face_profile', 'onFaceProfilePicked', broken_json],
+      ['list_user_presets', 'onUserPresets', broken_json],
+      ['save_user_preset', 'onUserPresets', lone_surrogate_json],
+      ['load_user_preset', 'onUserPresetLoaded', broken_json],
+      ['delete_user_preset', 'onUserPresets', lone_surrogate_json],
+      ['export_user_presets', 'onLibraryActionResult', broken_json],
+      ['import_user_presets', 'onLibraryActionResult', broken_json]
+    ].each_with_index do |(callback, expected_handler, bad_json), idx|
+      req_id = 700 + idx
+      dialog.trigger(callback, bad_json, req_id)
+      msg = dialog.last_dispatch
+      assert_equal expected_handler, msg[:handler], "Expected #{expected_handler} for #{callback}"
+      refute msg[:payload]['ok'], "Expected failure for #{callback}"
+      assert_equal req_id, msg[:payload]['request_id'], "Expected bridge request_id echoed for #{callback}"
+    end
+
+    # Mismatched bridge request_id vs payload request_id must fail-fast and still echo bridge request_id
+    dialog.trigger(
+      'save_user_preset',
+      JSON.generate({ kind: 'profile', name: 'Mismatch', spec: ProfileSpec.new.to_h, request_id: 999 }),
+      777
+    )
+    mismatch_msg = dialog.last_dispatch
+    assert_equal 'onUserPresets', mismatch_msg[:handler]
+    refute mismatch_msg[:payload]['ok']
+    assert_equal 777, mismatch_msg[:payload]['request_id']
+    assert_includes mismatch_msg[:payload]['message'], 'Mismatched request_id'
+  end
+
+  def test_dialog_html_js_behavior_pick_roundtrip_gating_and_lock_recovery
+    html_path = File.expand_path('../../src/dev_profile_assembly/ui/dialog.html', __dir__)
+    harness_js = <<~'JS'
+      const assert = require('assert');
+      const fs = require('fs');
+      const vm = require('vm');
+
+      const html = fs.readFileSync(process.argv[1], 'utf8');
+      const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+      assert(scriptMatch, 'Missing inline <script> in dialog.html');
+
+      function makeClassList(initial) {
+        const set = new Set(initial || []);
+        return {
+          add(...names) { names.forEach((n) => set.add(n)); },
+          remove(...names) { names.forEach((n) => set.delete(n)); },
+          toggle(name, force) {
+            if (force === undefined) {
+              if (set.has(name)) { set.delete(name); return false; }
+              set.add(name); return true;
+            }
+            if (force) { set.add(name); return true; }
+            set.delete(name); return false;
+          },
+          contains(name) { return set.has(name); }
+        };
+      }
+
+      const elementsById = new Map();
+      const formInputs = [];
+      const docListeners = new Map();
+
+      function makeElement(tag, id, attrs = {}) {
+        const listeners = new Map();
+        const children = [];
+        const node = {
+          tagName: String(tag).toUpperCase(),
+          id: id || '',
+          type: attrs.type || '',
+          value: attrs.value !== undefined ? String(attrs.value) : '',
+          checked: Boolean(attrs.checked),
+          disabled: Boolean(attrs.disabled),
+          textContent: '',
+          placeholder: attrs.placeholder || '',
+          title: '',
+          children,
+          classList: makeClassList(attrs.classes || []),
+          _attrs: new Map(),
+          get firstChild() { return children.length ? children[0] : null; },
+          appendChild(child) {
+            children.push(child);
+            if (node.tagName === 'SELECT' && child && child.tagName === 'OPTION' && children.length === 1 && !node.value) {
+              node.value = child.value;
+            }
+            return child;
+          },
+          removeChild(child) {
+            const idx = children.indexOf(child);
+            if (idx >= 0) { children.splice(idx, 1); }
+            return child;
+          },
+          setAttribute(k, v) { node._attrs.set(k, String(v)); },
+          getAttribute(k) { return node._attrs.has(k) ? node._attrs.get(k) : null; },
+          addEventListener(type, fn) {
+            if (!listeners.has(type)) { listeners.set(type, []); }
+            listeners.get(type).push(fn);
+          },
+          dispatchEvent(event) {
+            const evt = Object.assign({ preventDefault() {} }, event || {});
+            const list = listeners.get(evt.type) || [];
+            list.forEach((fn) => fn(evt));
+          },
+          click() { node.dispatchEvent({ type: 'click' }); },
+          querySelectorAll(selector) {
+            if (node.id === 'profileForm' && selector.includes('input')) { return formInputs; }
+            return [];
+          }
+        };
+        return node;
+      }
+
+      function parseAttrs(raw) {
+        const out = {};
+        const idM = raw.match(/\bid="([^"]+)"/);
+        const typeM = raw.match(/\btype="([^"]+)"/);
+        const valM = raw.match(/\bvalue="([^"]*)"/);
+        if (idM) { out.id = idM[1]; }
+        if (typeM) { out.type = typeM[1]; }
+        if (valM) { out.value = valM[1]; }
+        out.checked = /\bchecked\b/.test(raw);
+        out.disabled = /\bdisabled\b/.test(raw);
+        const clsM = raw.match(/\bclass="([^"]+)"/);
+        if (clsM) { out.classes = clsM[1].split(/\s+/).filter(Boolean); }
+        return out;
+      }
+
+      const tagRegex = /<(input|select|textarea|button|div|span|form|svg)\b([^>]*)>/gi;
+      let m;
+      while ((m = tagRegex.exec(html)) !== null) {
+        const tag = m[1].toLowerCase();
+        const attrs = parseAttrs(m[2]);
+        if (!attrs.id) { continue; }
+        const el = makeElement(tag, attrs.id, attrs);
+        if (tag === 'select') {
+          const slice = html.slice(m.index, html.indexOf('</select>', m.index));
+          const optM = slice.match(/<option\b[^>]*value="([^"]*)"/);
+          if (optM) { el.value = optM[1]; }
+        } else if (tag === 'textarea') {
+          const closeIdx = html.indexOf('</textarea>', m.index);
+          const openEnd = html.indexOf('>', m.index) + 1;
+          if (closeIdx > openEnd) { el.value = html.slice(openEnd, closeIdx); }
+        }
+        elementsById.set(attrs.id, el);
+        if (tag === 'input' || tag === 'select' || tag === 'textarea') {
+          if (['preset', 'profile_name', 'width_mm', 'height_mm', 'thickness_mm', 'points_mm',
+               'anchor', 'rotation_deg', 'offset_x_mm', 'offset_y_mm', 'soften_angle_deg',
+               'material_name', 'tag_name', 'mirror_x', 'cap_ends'].includes(attrs.id)) {
+            formInputs.push(el);
+          }
+        }
+      }
+
+      const rubyCalls = [];
+      const sketchupBridge = {};
+      [
+        'ready', 'get_selection_info', 'build_profile', 'load_assembly_preset',
+        'load_selected_assembly', 'build_assembly', 'update_assembly',
+        'start_draw_path', 'pick_face_profile', 'list_user_presets',
+        'save_user_preset', 'load_user_preset', 'delete_user_preset',
+        'export_user_presets', 'import_user_presets'
+      ].forEach((cb) => {
+        sketchupBridge[cb] = (...args) => { rubyCalls.push({ cb, args }); };
+      });
+
+      const windowObj = { sketchup: sketchupBridge };
+      const documentObj = {
+        getElementById(id) { return elementsById.get(id) || null; },
+        createElement(tag) { return makeElement(tag, ''); },
+        createElementNS(_ns, tag) { return makeElement(tag, ''); },
+        createTextNode(txt) { return { textContent: String(txt) }; },
+        addEventListener(type, fn) {
+          if (!docListeners.has(type)) { docListeners.set(type, []); }
+          docListeners.get(type).push(fn);
+        }
+      };
+
+      const context = {
+        window: windowObj,
+        document: documentObj,
+        console,
+        Number, Math, JSON, Array, Object, String, Boolean, Error, Map, Set,
+        Infinity, NaN, parseFloat, parseInt, isNaN, isFinite
+      };
+      vm.runInNewContext(scriptMatch[1], context);
+      (docListeners.get('DOMContentLoaded') || []).forEach((fn) => fn({}));
+
+      const ui = windowObj.ProfileAssemblyUI;
+      assert(ui, 'ProfileAssemblyUI must be registered');
+      ui.onInit({
+        defaults: {
+          profile_name: 'Rect 100x200', preset: 'rect', width_mm: 100, height_mm: 200,
+          thickness_mm: 10, anchor: 'bottom_center', offset_x_mm: 0, offset_y_mm: 0,
+          rotation_deg: 0, mirror_x: false, material_name: '', tag_name: '',
+          soften_angle_deg: 20, cap_ends: true
+        },
+        selection: { valid: true, message: 'Ready', selected_assembly: null, available_definitions: [] },
+        assembly_presets: {},
+        assembly_defaults: null,
+        user_presets: {
+          profile: [],
+          assembly: [{ id: 'existing-asm', name: 'Existing Asm', kind: 'assembly' }]
+        }
+      });
+
+      const el = (id) => elementsById.get(id);
+      const lastCall = (cb) => rubyCalls.filter((c) => c.cb === cb).slice(-1)[0];
+
+      // M1 + activeFacePickSeq gating
+      el('pickFaceBtn').click();
+      const pickCall = lastCall('pick_face_profile');
+      assert.strictEqual(pickCall.args.length, 2);
+      const pickReqId = pickCall.args[1];
+      assert.strictEqual(el('pickFaceBtn').disabled, true);
+      assert.strictEqual(el('buildBtn').disabled, true);
+
+      const pickedPts = [[0, 0], [80, 0], [80, 10], [20, 10], [20, 50], [0, 50]];
+      ui.onFaceProfilePicked({ ok: true, request_id: pickReqId + 10, points_mm: [[0,0],[9,0],[9,9]], width_mm: 9, height_mm: 9 });
+      ui.onFaceProfilePicked({ ok: true, request_id: null, points_mm: [[0,0],[9,0],[9,9]], width_mm: 9, height_mm: 9 });
+      assert.strictEqual(el('pickFaceBtn').disabled, true);
+
+      ui.onFaceProfilePicked({
+        ok: true, request_id: pickReqId, points_mm: pickedPts,
+        width_mm: 80, height_mm: 50, vertex_count: 6, message: 'Picked 80x50'
+      });
+      assert.strictEqual(el('preset').value, 'custom');
+      assert.strictEqual(el('width_mm').value, '80');
+      assert.strictEqual(el('height_mm').value, '50');
+      assert.strictEqual(el('pickFaceBtn').disabled, false);
+
+      // Duplicate pick response must be ignored (once-consumed)
+      ui.onFaceProfilePicked({
+        ok: true, request_id: pickReqId, points_mm: [[0,0],[99,0],[99,99]], width_mm: 99, height_mm: 99
+      });
+      assert.strictEqual(el('width_mm').value, '80');
+
+      // M1 Round-trip: Save -> Reset -> Load -> Draw Path
+      el('userPresetName').value = 'Picked L 80x50';
+      el('saveUserPresetBtn').click();
+      const saveCall = lastCall('save_user_preset');
+      assert.strictEqual(saveCall.args.length, 2);
+      const savedWire = JSON.parse(saveCall.args[0]);
+      assert.strictEqual(savedWire.spec.width_mm, 80);
+      assert.strictEqual(savedWire.spec.height_mm, 50);
+      assert.deepStrictEqual(savedWire.spec.points_mm, pickedPts);
+      const saveReqId = saveCall.args[1];
+      ui.onUserPresets({
+        ok: true, action: 'save', kind: 'profile', request_id: saveReqId,
+        saved: { id: 'picked-l-80x50', name: 'Picked L 80x50', kind: 'profile' },
+        presets: {
+          profile: [{ id: 'picked-l-80x50', name: 'Picked L 80x50', kind: 'profile' }],
+          assembly: [{ id: 'existing-asm', name: 'Existing Asm', kind: 'assembly' }]
+        },
+        message: 'Saved'
+      });
+
+      el('preset').value = 'rect';
+      el('width_mm').value = '123';
+      el('height_mm').value = '234';
+      el('userPresetSelect').value = 'picked-l-80x50';
+      el('loadUserPresetBtn').click();
+      const loadCall = lastCall('load_user_preset');
+      ui.onUserPresetLoaded({
+        ok: true, kind: 'profile', request_id: loadCall.args[1],
+        preset: { id: 'picked-l-80x50', name: 'Picked L 80x50', kind: 'profile' },
+        spec: Object.assign({}, savedWire.spec), message: 'Loaded'
+      });
+      assert.strictEqual(el('preset').value, 'custom');
+      assert.strictEqual(el('width_mm').value, '80');
+      assert.strictEqual(el('height_mm').value, '50');
+
+      el('drawProfilePathBtn').click();
+      const drawCall = lastCall('start_draw_path');
+      assert.strictEqual(drawCall.args.length, 2);
+      const drawWire = JSON.parse(drawCall.args[0]);
+      const toolReqId = drawCall.args[1];
+      assert.strictEqual(drawWire.spec.width_mm, 80);
+      assert.strictEqual(drawWire.spec.height_mm, 50);
+
+      // M2: onToolStatus rejects null/stale; draw_path onBuildResult cannot unlock isBuilding
+      ui.onToolStatus({ ok: true, active: true, status: 'active', mode: 'profile', request_id: null, message: 'Null' });
+      ui.onToolStatus({ ok: true, active: true, status: 'active', mode: 'profile', request_id: toolReqId + 5, message: 'Stale' });
+      assert.strictEqual(el('drawProfilePathBtn').disabled, true);
+
+      ui.onToolStatus({ ok: true, active: true, status: 'active', mode: 'profile', request_id: toolReqId, message: 'Active' });
+      assert.strictEqual(el('drawProfilePathBtn').disabled, false);
+
+      el('profileForm').dispatchEvent({ type: 'submit', preventDefault() {} });
+      const buildCall = lastCall('build_profile');
+      const buildWire = JSON.parse(buildCall.args[0]);
+      assert.strictEqual(buildWire.width_mm, 80);
+      assert.strictEqual(buildWire.height_mm, 50);
+      assert.strictEqual(el('buildBtn').disabled, true);
+
+      ui.onBuildResult({
+        ok: true, mode: 'profile', action: 'draw_path', source: 'draw_path',
+        tool_request_id: toolReqId - 1, message: 'Stale draw'
+      });
+      ui.onBuildResult({
+        ok: true, mode: 'profile', action: 'draw_path', source: 'draw_path',
+        tool_request_id: null, message: 'Null draw'
+      });
+      ui.onBuildResult({
+        ok: true, mode: 'profile', action: 'draw_path', source: 'draw_path',
+        tool_request_id: toolReqId, message: 'Active draw done'
+      });
+      assert.strictEqual(el('buildBtn').disabled, true, 'draw_path must never clear isBuilding');
+
+      ui.onBuildResult({ ok: true, mode: 'profile', action: 'build', message: 'Built profile' });
+      assert.strictEqual(el('buildBtn').disabled, false);
+
+      ui.onToolStatus({ ok: true, active: false, status: 'cancelled', mode: 'profile', request_id: toolReqId, message: 'Cancelled' });
+      ui.onBuildResult({
+        ok: true, mode: 'profile', action: 'draw_path', source: 'draw_path',
+        tool_request_id: toolReqId, message: 'Late post-cancel result'
+      });
+      assert.strictEqual(el('buildStatus').textContent, 'Built profile');
+
+      // M3: refresh_warning shows warn badge and preserves existing assembly presets when assembly list is null
+      el('saveUserPresetBtn').click();
+      const warnSaveCall = lastCall('save_user_preset');
+      ui.onUserPresets({
+        ok: true, action: 'save', kind: 'profile', request_id: warnSaveCall.args[1],
+        saved: { id: 'p2', name: 'P2', kind: 'profile' },
+        presets: { profile: [{ id: 'p2', name: 'P2', kind: 'profile' }], assembly: null },
+        refresh_warning: 'Assembly dir unreadable',
+        message: 'Saved profile preset "P2". (Assembly dir unreadable)'
+      });
+      assert.strictEqual(el('libraryStatus').classList.contains('err'), false);
+      assert(el('libraryStatus').textContent.includes('Assembly dir unreadable'));
+      el('tabAssembly').click();
+      assert(el('userPresetSelect').children.some((opt) => opt.value === 'existing-asm'));
+      el('tabSingleProfile').click();
+
+      // M4: lone surrogate JSON sends separate 2nd request_id arg and recovers lock on echoed error
+      el('userPresetName').value = 'Bad\uD800Name';
+      el('saveUserPresetBtn').click();
+      const surCall = lastCall('save_user_preset');
+      assert.strictEqual(surCall.args.length, 2);
+      const surReqId = surCall.args[1];
+      assert.strictEqual(el('saveUserPresetBtn').disabled, true);
+      ui.onUserPresets({
+        ok: false, action: 'save', kind: 'profile', request_id: surReqId,
+        presets: { profile: [{ id: 'p2', name: 'P2', kind: 'profile' }], assembly: [] },
+        message: 'incomplete surrogate pair'
+      });
+      assert.strictEqual(el('saveUserPresetBtn').disabled, false);
+      assert.strictEqual(el('libraryStatus').classList.contains('err'), true);
+
+      // N1: ungated import_refresh is ignored; gated onLibraryActionResult updates presets
+      ui.onUserPresets({
+        action: 'import_refresh', request_id: null,
+        presets: { profile: [{ id: 'rogue', name: 'Rogue', kind: 'profile' }], assembly: [] }
+      });
+      assert.strictEqual(el('userPresetSelect').children.some((opt) => opt.value === 'rogue'), false);
+
+      el('importPresetsBtn').click();
+      const impCall = lastCall('import_user_presets');
+      ui.onLibraryActionResult({
+        ok: true, action: 'import', cancelled: false, request_id: impCall.args[1],
+        summary: { imported: 1, skipped: 0, overwritten: 0, renamed: 0, errors: [] },
+        presets: { profile: [{ id: 'imported-1', name: 'Imported 1', kind: 'profile' }], assembly: [] },
+        message: 'Imported 1.'
+      });
+      assert(el('userPresetSelect').children.some((opt) => opt.value === 'imported-1'));
+      assert.strictEqual(el('importPresetsBtn').disabled, false);
+    JS
+
+    stdout, stderr, status = Open3.capture3('node', '-e', harness_js, html_path)
+    assert status.success?, "Node JS behavior test failed:\nSTDOUT: #{stdout}\nSTDERR: #{stderr}"
   end
 end

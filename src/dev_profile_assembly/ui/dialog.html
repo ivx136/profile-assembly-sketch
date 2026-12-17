@@ -894,13 +894,15 @@
         node.textContent = String(message || '');
       }
 
-      function callRuby(callbackName, arg) {
+      function callRuby(callbackName, arg1, arg2) {
         if (!window.sketchup || typeof window.sketchup[callbackName] !== 'function') {
           return { ok: false, reason: 'unavailable', error: 'SketchUp bridge unavailable.' };
         }
         try {
-          if (arguments.length > 1) {
-            window.sketchup[callbackName](arg);
+          if (arguments.length >= 3) {
+            window.sketchup[callbackName](arg1, arg2);
+          } else if (arguments.length === 2) {
+            window.sketchup[callbackName](arg1);
           } else {
             window.sketchup[callbackName]();
           }
@@ -995,14 +997,52 @@
       // ------------------------------------------------------------------
       // Milestone 1: Single Profile preview & form logic
       // ------------------------------------------------------------------
+      function customPointsBounds(pts) {
+        if (!Array.isArray(pts) || pts.length < 3) {
+          return null;
+        }
+        var minX = Infinity;
+        var maxX = -Infinity;
+        var minY = Infinity;
+        var maxY = -Infinity;
+        for (var i = 0; i < pts.length; i++) {
+          var pt = pts[i];
+          if (!Array.isArray(pt) || pt.length !== 2 || !isFiniteNumber(pt[0]) || !isFiniteNumber(pt[1])) {
+            return null;
+          }
+          if (pt[0] < minX) { minX = pt[0]; }
+          if (pt[0] > maxX) { maxX = pt[0]; }
+          if (pt[1] < minY) { minY = pt[1]; }
+          if (pt[1] > maxY) { maxY = pt[1]; }
+        }
+        var width = Math.round((maxX - minX) * 1000) / 1000;
+        var height = Math.round((maxY - minY) * 1000) / 1000;
+        if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+          return null;
+        }
+        return { width_mm: width, height_mm: height };
+      }
+
       function effectiveParameters() {
         var preset = el('preset').value;
         var usesSectionDims = preset !== 'custom';
         var usesThickness = preset === 'l_angle' || preset === 'c_channel' || preset === 'baseboard';
+        var widthMm;
+        var heightMm;
+        if (usesSectionDims) {
+          widthMm = numVal('width_mm', 100);
+          heightMm = numVal('height_mm', 200);
+        } else {
+          var customBounds = customPointsBounds(parseCustomPoints());
+          var fieldW = parseStrictNumber(el('width_mm').value);
+          var fieldH = parseStrictNumber(el('height_mm').value);
+          widthMm = customBounds ? customBounds.width_mm : (fieldW !== null && fieldW > 0 ? fieldW : 100);
+          heightMm = customBounds ? customBounds.height_mm : (fieldH !== null && fieldH > 0 ? fieldH : 200);
+        }
         return {
           preset: preset,
-          width_mm: usesSectionDims ? numVal('width_mm', 100) : 100,
-          height_mm: usesSectionDims ? numVal('height_mm', 200) : 200,
+          width_mm: widthMm,
+          height_mm: heightMm,
           thickness_mm: usesThickness ? numVal('thickness_mm', 10) : 10,
           anchor: el('anchor').value,
           offset_x_mm: numVal('offset_x_mm', 0),
@@ -1132,6 +1172,14 @@
           errText.textContent = 'Invalid profile dimensions or points';
           svg.appendChild(errText);
           return;
+        }
+
+        if (preset === 'custom') {
+          var customBounds = customPointsBounds(rawPts);
+          if (customBounds) {
+            el('width_mm').value = String(customBounds.width_mm);
+            el('height_mm').value = String(customBounds.height_mm);
+          }
         }
 
         var pts = transformPreviewPoints(rawPts, params);
@@ -2366,9 +2414,18 @@
         var preset = profState.preset || 'rect';
         var isCustom = preset === 'custom';
         var usesThickness = preset === 'l_angle' || preset === 'c_channel' || preset === 'baseboard';
+        var customPts = isCustom ? parsePointsText(profState.points_text) : null;
+        if (isCustom && !customPts) {
+          throw new Error(labelPrefix + ': custom points_mm must be a JSON array of at least 3 finite [x, y] pairs.');
+        }
+        var customBounds = customPts ? customPointsBounds(customPts) : null;
 
-        var widthMm = isCustom ? positiveOrFallback(profState.width_mm, 100) : parseStrictNumber(profState.width_mm);
-        var heightMm = isCustom ? positiveOrFallback(profState.height_mm, 200) : parseStrictNumber(profState.height_mm);
+        var widthMm = isCustom ?
+          (customBounds ? customBounds.width_mm : positiveOrFallback(profState.width_mm, 100)) :
+          parseStrictNumber(profState.width_mm);
+        var heightMm = isCustom ?
+          (customBounds ? customBounds.height_mm : positiveOrFallback(profState.height_mm, 200)) :
+          parseStrictNumber(profState.height_mm);
         var thicknessMm = usesThickness ? parseStrictNumber(profState.thickness_mm) : positiveOrFallback(profState.thickness_mm, 10);
         if (widthMm === null || widthMm <= 0) {
           throw new Error(labelPrefix + ': width_mm must be > 0.');
@@ -2406,11 +2463,7 @@
         };
 
         if (isCustom) {
-          var pts = parsePointsText(profState.points_text);
-          if (!pts) {
-            throw new Error(labelPrefix + ': custom points_mm must be a JSON array of at least 3 finite [x, y] pairs.');
-          }
-          out.points_mm = pts;
+          out.points_mm = customPts;
         }
         return out;
       }
@@ -2778,7 +2831,19 @@
           updateSelectionState(selection);
         },
         onBuildResult: function (result) {
-          isBuilding = false;
+          var isDrawPathResult = Boolean(
+            result && (result.source === 'draw_path' || result.action === 'draw_path')
+          );
+          if (isDrawPathResult) {
+            var toolReqId = isValidTargetId(result.tool_request_id) ?
+              result.tool_request_id :
+              (isValidTargetId(result.request_id) ? result.request_id : null);
+            if (toolReqId === null || activeToolSeq <= 0 || toolReqId !== activeToolSeq) {
+              return;
+            }
+          } else {
+            isBuilding = false;
+          }
           if (result && result.ok && result.mode === 'assembly') {
             if (result.action === 'update') {
               if (isValidTargetId(result.entity_id)) {
@@ -2874,11 +2939,12 @@
             return;
           }
           var reqId = isValidTargetId(data.request_id) ? data.request_id : null;
-          if (reqId !== null && reqId !== activeToolSeq) {
+          if (reqId === null || activeToolSeq <= 0 || reqId !== activeToolSeq) {
             return;
           }
-          if (reqId === null || reqId === activeToolSeq) {
-            pendingToolStart = false;
+          pendingToolStart = false;
+          if (data.active === false || data.status === 'cancelled') {
+            activeToolSeq = 0;
           }
           el('toolStatusRow').classList.remove('hidden');
           var badgeState = !data.ok ? 'err' : (data.status === 'cancelled' ? 'warn' : 'ok');
@@ -2896,27 +2962,37 @@
           if (!data) {
             return;
           }
-          if (data.action === 'import_refresh' && data.request_id == null) {
-            if (data.presets) {
-              applyUserPresetsMap(data.presets);
-            }
-            updateActionButtons();
-            return;
-          }
           var reqId = isValidTargetId(data.request_id) ? data.request_id : null;
           if (!pendingLibraryList || reqId === null || reqId !== activeLibraryListSeq || reqId !== librarySeq) {
             return;
           }
           pendingLibraryList = false;
           activeLibraryListSeq = 0;
-          if (data.presets) {
-            var preferredId = data.saved && typeof data.saved.id === 'string' ? data.saved.id : null;
+          var preferredId = data.saved && typeof data.saved.id === 'string' ? data.saved.id : null;
+          var kindMissingInRefresh = Boolean(
+            (data.kind === 'profile' || data.kind === 'assembly') &&
+            (!data.presets || !Array.isArray(data.presets[data.kind]))
+          );
+          if (kindMissingInRefresh && data.ok && data.action === 'delete' && data.deleted) {
+            var remaining = (userPresetsByKind.get(data.kind) || []).filter(function (item) {
+              return item && item.id !== data.identifier && item.name !== data.identifier;
+            });
+            userPresetsByKind.set(data.kind, remaining);
+          } else if (kindMissingInRefresh && data.ok && data.action === 'save' && data.saved && data.saved.id) {
+            var updated = (userPresetsByKind.get(data.kind) || []).filter(function (item) {
+              return item && item.id !== data.saved.id;
+            });
+            updated.push(data.saved);
+            userPresetsByKind.set(data.kind, updated);
+          }
+          if (data.presets || kindMissingInRefresh) {
             applyUserPresetsMap(data.presets, preferredId, data.kind);
           }
+          var badgeState = data.ok ? (data.refresh_warning ? 'warn' : 'ok') : 'err';
           setStatusBadge(
             el('libraryStatus'),
             data.message || (data.ok ? 'User presets updated.' : 'Preset operation failed.'),
-            data.ok ? 'ok' : 'err'
+            badgeState
           );
           updateActionButtons();
         },
@@ -2952,7 +3028,7 @@
           if (data.presets) {
             applyUserPresetsMap(data.presets);
           }
-          var badgeState = data.cancelled ? 'warn' : (data.ok ? 'ok' : 'err');
+          var badgeState = data.cancelled ? 'warn' : (data.ok ? (data.refresh_warning ? 'warn' : 'ok') : 'err');
           setStatusBadge(
             el('libraryStatus'),
             data.message || (data.ok ? 'Library action completed.' : 'Library action failed.'),
@@ -3045,7 +3121,7 @@
           activeLoadPresetSeq = reqId;
           pendingLoadPreset = true;
           updateActionButtons();
-          var res = callRuby('load_assembly_preset', JSON.stringify({ preset_name: presetKey, request_id: reqId }));
+          var res = callRuby('load_assembly_preset', JSON.stringify({ preset_name: presetKey, request_id: reqId }), reqId);
           if (!res.ok) {
             pendingLoadPreset = false;
             activeLoadPresetSeq = 0;
@@ -3109,7 +3185,7 @@
           activeLoadAssemblySeq = reqId;
           pendingLoadAssembly = true;
           updateActionButtons();
-          var res = callRuby('load_selected_assembly', JSON.stringify({ request_id: reqId }));
+          var res = callRuby('load_selected_assembly', JSON.stringify({ request_id: reqId }), reqId);
           if (!res.ok) {
             pendingLoadAssembly = false;
             activeLoadAssemblySeq = 0;
@@ -3159,7 +3235,7 @@
             mode: mode,
             spec: specPayload,
             request_id: reqId
-          }));
+          }), reqId);
           if (!res.ok) {
             pendingToolStart = false;
             activeToolSeq = 0;
@@ -3176,7 +3252,7 @@
           activeFacePickSeq = reqId;
           pendingFacePick = true;
           updateActionButtons();
-          var res = callRuby('pick_face_profile', JSON.stringify({ request_id: reqId }));
+          var res = callRuby('pick_face_profile', JSON.stringify({ request_id: reqId }), reqId);
           if (!res.ok) {
             pendingFacePick = false;
             activeFacePickSeq = 0;
@@ -3209,7 +3285,7 @@
           var res = callRuby('list_user_presets', JSON.stringify({
             kind: currentPresetKind(),
             request_id: reqId
-          }));
+          }), reqId);
           if (!res.ok) {
             pendingLibraryList = false;
             activeLibraryListSeq = 0;
@@ -3257,7 +3333,7 @@
             name: presetName,
             spec: specPayload,
             request_id: reqId
-          }));
+          }), reqId);
           if (!res.ok) {
             pendingLibraryList = false;
             activeLibraryListSeq = 0;
@@ -3283,7 +3359,7 @@
             kind: currentPresetKind(),
             identifier: identifier,
             request_id: reqId
-          }));
+          }), reqId);
           if (!res.ok) {
             pendingUserPresetLoad = false;
             activeUserPresetLoadSeq = 0;
@@ -3309,7 +3385,7 @@
             kind: currentPresetKind(),
             identifier: identifier,
             request_id: reqId
-          }));
+          }), reqId);
           if (!res.ok) {
             pendingLibraryList = false;
             activeLibraryListSeq = 0;
@@ -3329,7 +3405,7 @@
           var res = callRuby('import_user_presets', JSON.stringify({
             on_conflict: el('importConflictMode').value || 'skip',
             request_id: reqId
-          }));
+          }), reqId);
           if (!res.ok) {
             pendingLibraryAction = false;
             activeLibraryActionSeq = 0;
@@ -3348,7 +3424,7 @@
           updateActionButtons();
           var res = callRuby('export_user_presets', JSON.stringify({
             request_id: reqId
-          }));
+          }), reqId);
           if (!res.ok) {
             pendingLibraryAction = false;
             activeLibraryActionSeq = 0;
