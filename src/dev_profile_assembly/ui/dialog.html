@@ -3,12 +3,13 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Profile Assembly — Single Profile Builder</title>
+  <title>Profile Assembly Builder</title>
   <style>
     :root {
       color-scheme: light;
       --bg: #f4f6f9;
       --card: #ffffff;
+      --subcard: #f8fafc;
       --border: #d5dce4;
       --text: #1c2430;
       --muted: #5a6778;
@@ -20,6 +21,9 @@
       --err-text: #a61d24;
       --warn-bg: #fff6e5;
       --warn-text: #8a5300;
+      --profile-color: #1d5fd6;
+      --component-color: #146c35;
+      --span-color: #d97706;
     }
 
     * {
@@ -48,6 +52,14 @@
       padding: 10px 12px;
     }
 
+    .card-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+
     .card-title {
       font-size: 11px;
       font-weight: 700;
@@ -57,11 +69,46 @@
       margin: 0 0 8px 0;
     }
 
+    .card-header .card-title {
+      margin: 0;
+    }
+
+    .mode-bar {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 4px;
+      background: #e4eaf2;
+      padding: 3px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+    }
+
+    .mode-tab {
+      border: none;
+      border-radius: 4px;
+      padding: 7px 10px;
+      font-size: 12px;
+      font-weight: 600;
+      background: transparent;
+      color: var(--muted);
+      cursor: pointer;
+    }
+
+    .mode-tab.active {
+      background: #ffffff;
+      color: var(--accent);
+      box-shadow: 0 1px 2px rgba(28, 36, 48, 0.12);
+    }
+
     .status-row {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
+    }
+
+    .status-row + .status-row {
+      margin-top: 6px;
     }
 
     .badge {
@@ -100,11 +147,61 @@
       display: block;
     }
 
+    svg#assemblyPreviewSvg {
+      width: 100%;
+      height: 220px;
+      background: #fafbfd;
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      display: block;
+    }
+
     .preview-meta {
       display: flex;
       justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
       font-size: 11px;
       color: var(--muted);
+    }
+
+    .legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+    }
+
+    .legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 11px;
+      color: var(--muted);
+    }
+
+    .swatch {
+      width: 10px;
+      height: 10px;
+      border-radius: 2px;
+      display: inline-block;
+      border: 1.5px solid transparent;
+    }
+
+    .swatch.profile {
+      background: rgba(29, 95, 214, 0.2);
+      border-color: var(--profile-color);
+    }
+
+    .swatch.component {
+      background: rgba(20, 108, 53, 0.16);
+      border-color: var(--component-color);
+    }
+
+    .swatch.span {
+      background: rgba(217, 119, 6, 0.18);
+      border-color: var(--span-color);
     }
 
     .grid-2 {
@@ -117,6 +214,12 @@
       display: grid;
       grid-template-columns: 1fr 1fr 1fr;
       gap: 8px;
+    }
+
+    .grid-4 {
+      display: grid;
+      grid-template-columns: 1fr 1fr 1fr 1fr;
+      gap: 6px;
     }
 
     .field {
@@ -148,7 +251,9 @@
       background: #ffffff;
     }
 
-    input:disabled {
+    input:disabled,
+    select:disabled,
+    textarea:disabled {
       background: #eef2f6;
       color: #8895a5;
     }
@@ -161,8 +266,9 @@
 
     .checks {
       display: flex;
-      gap: 16px;
-      padding-top: 4px;
+      flex-wrap: wrap;
+      gap: 12px 16px;
+      padding-top: 2px;
     }
 
     .check-label {
@@ -190,6 +296,21 @@
       background: #eef2f6;
     }
 
+    button.small {
+      padding: 3px 8px;
+      font-size: 11px;
+    }
+
+    button.danger {
+      color: var(--err-text);
+      border-color: #ecc8ca;
+      background: #fff8f8;
+    }
+
+    button.danger:hover:not(:disabled) {
+      background: var(--err-bg);
+    }
+
     button.primary {
       width: 100%;
       padding: 9px 12px;
@@ -203,9 +324,86 @@
       background: var(--accent-hover);
     }
 
+    button.secondary-primary {
+      border-color: var(--accent);
+      color: var(--accent);
+      background: #f4f8ff;
+    }
+
+    button.secondary-primary:hover:not(:disabled) {
+      background: #e7f0ff;
+    }
+
     button:disabled {
       opacity: 0.6;
       cursor: not-allowed;
+    }
+
+    .member-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .member-card {
+      background: var(--subcard);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      padding: 8px 9px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+
+    .member-head {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .member-head input[type="text"] {
+      flex: 1;
+      font-weight: 600;
+    }
+
+    .sub-box {
+      border-top: 1px dashed var(--border);
+      padding-top: 7px;
+      margin-top: 2px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+
+    .sub-box-title {
+      font-size: 10px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+    }
+
+    .empty-hint {
+      font-size: 12px;
+      color: var(--muted);
+      font-style: italic;
+      padding: 4px 0;
+    }
+
+    .preset-row {
+      display: flex;
+      gap: 6px;
+      align-items: flex-end;
+    }
+
+    .preset-row .field {
+      flex: 1;
+    }
+
+    .action-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
     }
 
     .hidden {
@@ -215,125 +413,228 @@
 </head>
 <body>
   <div class="stack">
+    <div class="mode-bar" role="tablist" aria-label="Builder Mode">
+      <button id="tabSingleProfile" class="mode-tab active" type="button" role="tab" aria-selected="true">
+        Single Profile
+      </button>
+      <button id="tabAssembly" class="mode-tab" type="button" role="tab" aria-selected="false">
+        Assembly
+      </button>
+    </div>
+
     <div class="card">
-      <div class="card-title">Path Selection</div>
+      <div class="card-title">Selection Status</div>
       <div class="status-row">
         <div id="selectionStatus" class="badge">Checking selection...</div>
         <button id="refreshBtn" type="button">Refresh</button>
       </div>
-    </div>
-
-    <div class="card">
-      <div class="card-title">2D Cross-Section Preview (Z-Up Local Frame)</div>
-      <div class="preview-wrap">
-        <svg id="previewSvg" viewBox="0 0 360 190" aria-label="2D Profile Preview"></svg>
-        <div class="preview-meta">
-          <span id="previewDims">100 x 200 mm</span>
-          <span id="previewOriginHint">+ Path Origin (0,0)  •  o Anchor</span>
-        </div>
+      <div id="assemblySelectionRow" class="status-row hidden">
+        <div id="assemblySelectionStatus" class="badge">No assembly group selected.</div>
       </div>
     </div>
 
-    <form id="profileForm" class="card stack">
-      <div class="card-title">Profile Parameters</div>
-
-      <div class="grid-2">
-        <div class="field">
-          <label for="preset">Preset</label>
-          <select id="preset" name="preset">
-            <option value="rect">Rect</option>
-            <option value="l_angle">L-Angle</option>
-            <option value="c_channel">C-Channel</option>
-            <option value="baseboard">Baseboard</option>
-            <option value="custom">Custom Points</option>
-          </select>
-        </div>
-        <div class="field">
-          <label for="profile_name">Profile Name (Optional)</label>
-          <input id="profile_name" name="profile_name" type="text" placeholder="Rect 100x200">
+    <div id="singleProfilePanel" class="stack">
+      <div class="card">
+        <div class="card-title">2D Cross-Section Preview (Z-Up Local Frame)</div>
+        <div class="preview-wrap">
+          <svg id="previewSvg" viewBox="0 0 360 190" aria-label="2D Profile Preview"></svg>
+          <div class="preview-meta">
+            <span id="previewDims">100 x 200 mm</span>
+            <span id="previewOriginHint">+ Path Origin (0,0)  •  o Anchor</span>
+          </div>
         </div>
       </div>
 
-      <div class="grid-3">
-        <div class="field">
-          <label for="width_mm">Width (mm)</label>
-          <input id="width_mm" name="width_mm" type="number" step="any" min="0.1" value="100">
+      <form id="profileForm" class="card stack">
+        <div class="card-title">Profile Parameters</div>
+
+        <div class="grid-2">
+          <div class="field">
+            <label for="preset">Preset</label>
+            <select id="preset" name="preset">
+              <option value="rect">Rect</option>
+              <option value="l_angle">L-Angle</option>
+              <option value="c_channel">C-Channel</option>
+              <option value="baseboard">Baseboard</option>
+              <option value="custom">Custom Points</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="profile_name">Profile Name (Optional)</label>
+            <input id="profile_name" name="profile_name" type="text" placeholder="Rect 100x200">
+          </div>
         </div>
-        <div class="field">
-          <label for="height_mm">Height (mm)</label>
-          <input id="height_mm" name="height_mm" type="number" step="any" min="0.1" value="200">
+
+        <div class="grid-3">
+          <div class="field">
+            <label for="width_mm">Width (mm)</label>
+            <input id="width_mm" name="width_mm" type="number" step="any" min="0.1" value="100">
+          </div>
+          <div class="field">
+            <label for="height_mm">Height (mm)</label>
+            <input id="height_mm" name="height_mm" type="number" step="any" min="0.1" value="200">
+          </div>
+          <div class="field">
+            <label for="thickness_mm">Thickness (mm)</label>
+            <input id="thickness_mm" name="thickness_mm" type="number" step="any" min="0.1" value="10">
+          </div>
         </div>
-        <div class="field">
-          <label for="thickness_mm">Thickness (mm)</label>
-          <input id="thickness_mm" name="thickness_mm" type="number" step="any" min="0.1" value="10">
+
+        <div id="customPointsField" class="field full hidden">
+          <label for="points_mm">Custom Points JSON [[x_mm, y_mm], ...]</label>
+          <textarea id="points_mm" name="points_mm">[[0,0],[120,0],[120,30],[40,30],[40,120],[0,120]]</textarea>
+        </div>
+
+        <div class="grid-2">
+          <div class="field">
+            <label for="anchor">Anchor</label>
+            <select id="anchor" name="anchor">
+              <option value="bottom_center">bottom_center</option>
+              <option value="bottom_left">bottom_left</option>
+              <option value="bottom_right">bottom_right</option>
+              <option value="center">center</option>
+              <option value="top_center">top_center</option>
+              <option value="top_left">top_left</option>
+              <option value="top_right">top_right</option>
+              <option value="origin">origin</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="rotation_deg">Rotation (deg)</label>
+            <input id="rotation_deg" name="rotation_deg" type="number" step="any" value="0">
+          </div>
+        </div>
+
+        <div class="grid-3">
+          <div class="field">
+            <label for="offset_x_mm">Offset X (mm)</label>
+            <input id="offset_x_mm" name="offset_x_mm" type="number" step="any" value="0">
+          </div>
+          <div class="field">
+            <label for="offset_y_mm">Offset Y (mm)</label>
+            <input id="offset_y_mm" name="offset_y_mm" type="number" step="any" value="0">
+          </div>
+          <div class="field">
+            <label for="soften_angle_deg">Soften (deg)</label>
+            <input id="soften_angle_deg" name="soften_angle_deg" type="number" step="any" min="0" value="20">
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="field">
+            <label for="material_name">Material (Optional)</label>
+            <input id="material_name" name="material_name" type="text" placeholder="Exact model material">
+          </div>
+          <div class="field">
+            <label for="tag_name">Tag / Layer (Optional)</label>
+            <input id="tag_name" name="tag_name" type="text" placeholder="e.g. Framing">
+          </div>
+        </div>
+
+        <div class="checks">
+          <label class="check-label">
+            <input id="mirror_x" name="mirror_x" type="checkbox">
+            Mirror X
+          </label>
+          <label class="check-label">
+            <input id="cap_ends" name="cap_ends" type="checkbox" checked>
+            Cap Open Ends
+          </label>
+        </div>
+
+        <button id="buildBtn" class="primary" type="submit" disabled>Build Profile</button>
+        <div id="buildStatus" class="badge hidden"></div>
+      </form>
+    </div>
+
+    <div id="assemblyPanel" class="stack hidden">
+      <div class="card">
+        <div class="card-title">Combined Assembly Cross-Section Preview (Z-Up)</div>
+        <div class="preview-wrap">
+          <svg id="assemblyPreviewSvg" viewBox="0 0 420 220" aria-label="Assembly 2D Cross-Section Preview"></svg>
+          <div class="preview-meta">
+            <span id="assemblyPreviewDims">0.0 x 0.0 mm</span>
+            <div class="legend">
+              <span class="legend-item"><span class="swatch profile"></span>Profile</span>
+              <span class="legend-item"><span class="swatch component"></span>Component</span>
+              <span class="legend-item"><span class="swatch span"></span>Span</span>
+              <span class="legend-item">+ Origin (0,0)</span>
+            </div>
+          </div>
         </div>
       </div>
 
-      <div id="customPointsField" class="field full hidden">
-        <label for="points_mm">Custom Points JSON [[x_mm, y_mm], ...]</label>
-        <textarea id="points_mm" name="points_mm">[[0,0],[120,0],[120,30],[40,30],[40,120],[0,120]]</textarea>
-      </div>
+      <div class="card stack">
+        <div class="card-title">Assembly Preset &amp; Properties</div>
+        <div class="preset-row">
+          <div class="field">
+            <label for="asmPreset">Assembly Preset</label>
+            <select id="asmPreset">
+              <option value="simple_railing">Simple Railing</option>
+              <option value="fence_panel">Fence Panel</option>
+              <option value="curb_guardrail">Curb Guardrail</option>
+            </select>
+          </div>
+          <button id="reloadPresetBtn" type="button">Apply Preset</button>
+        </div>
 
-      <div class="grid-2">
-        <div class="field">
-          <label for="anchor">Anchor</label>
-          <select id="anchor" name="anchor">
-            <option value="bottom_center">bottom_center</option>
-            <option value="bottom_left">bottom_left</option>
-            <option value="bottom_right">bottom_right</option>
-            <option value="center">center</option>
-            <option value="top_center">top_center</option>
-            <option value="top_left">top_left</option>
-            <option value="top_right">top_right</option>
-            <option value="origin">origin</option>
-          </select>
+        <div class="grid-2">
+          <div class="field">
+            <label for="asm_name">Assembly Name</label>
+            <input id="asm_name" type="text" value="Simple Railing" placeholder="Simple Railing">
+          </div>
+          <div class="field">
+            <label for="asm_soften_angle_deg">Soften Angle (deg)</label>
+            <input id="asm_soften_angle_deg" type="number" step="any" min="0" max="180" value="20">
+          </div>
         </div>
-        <div class="field">
-          <label for="rotation_deg">Rotation (deg)</label>
-          <input id="rotation_deg" name="rotation_deg" type="number" step="any" value="0">
-        </div>
-      </div>
 
-      <div class="grid-3">
-        <div class="field">
-          <label for="offset_x_mm">Offset X (mm)</label>
-          <input id="offset_x_mm" name="offset_x_mm" type="number" step="any" value="0">
-        </div>
-        <div class="field">
-          <label for="offset_y_mm">Offset Y (mm)</label>
-          <input id="offset_y_mm" name="offset_y_mm" type="number" step="any" value="0">
-        </div>
-        <div class="field">
-          <label for="soften_angle_deg">Soften (deg)</label>
-          <input id="soften_angle_deg" name="soften_angle_deg" type="number" step="any" min="0" value="20">
+        <div class="grid-2">
+          <div class="field">
+            <label for="asm_material_name">Default Material (Optional)</label>
+            <input id="asm_material_name" type="text" placeholder="Exact model material">
+          </div>
+          <div class="field">
+            <label for="asm_tag_name">Default Tag / Layer (Optional)</label>
+            <input id="asm_tag_name" type="text" placeholder="e.g. Railing">
+          </div>
         </div>
       </div>
 
-      <div class="grid-2">
-        <div class="field">
-          <label for="material_name">Material (Optional)</label>
-          <input id="material_name" name="material_name" type="text" placeholder="Exact model material">
+      <div class="card">
+        <div class="card-header">
+          <div class="card-title">Profile Members</div>
+          <button id="addProfileMemberBtn" class="small" type="button">+ Add Profile</button>
         </div>
-        <div class="field">
-          <label for="tag_name">Tag / Layer (Optional)</label>
-          <input id="tag_name" name="tag_name" type="text" placeholder="e.g. Framing">
-        </div>
+        <div id="profileMembersList" class="member-list"></div>
       </div>
 
-      <div class="checks">
-        <label class="check-label">
-          <input id="mirror_x" name="mirror_x" type="checkbox">
-          Mirror X
-        </label>
-        <label class="check-label">
-          <input id="cap_ends" name="cap_ends" type="checkbox" checked>
-          Cap Open Ends
-        </label>
+      <div class="card">
+        <div class="card-header">
+          <div class="card-title">Component Members</div>
+          <button id="addComponentMemberBtn" class="small" type="button">+ Add Component</button>
+        </div>
+        <div id="componentMembersList" class="member-list"></div>
       </div>
 
-      <button id="buildBtn" class="primary" type="submit" disabled>Build Profile</button>
-      <div id="buildStatus" class="badge hidden"></div>
-    </form>
+      <div class="card">
+        <div class="card-header">
+          <div class="card-title">Span Members</div>
+          <button id="addSpanMemberBtn" class="small" type="button">+ Add Span</button>
+        </div>
+        <div id="spanMembersList" class="member-list"></div>
+      </div>
+
+      <div class="card stack">
+        <div class="card-title">Assembly Actions</div>
+        <div class="action-grid">
+          <button id="loadSelectedAsmBtn" type="button" disabled>Load Selected Assembly</button>
+          <button id="updateAsmBtn" class="secondary-primary" type="button" disabled>Update Assembly</button>
+        </div>
+        <button id="buildAsmBtn" class="primary" type="button" disabled>Build Assembly</button>
+        <div id="assemblyStatus" class="badge hidden"></div>
+      </div>
+    </div>
   </div>
 
   <script>
@@ -343,11 +644,123 @@
       var SVG_NS = 'http://www.w3.org/2000/svg';
       var SVG_W = 360;
       var SVG_H = 190;
+      var ASM_SVG_W = 420;
+      var ASM_SVG_H = 220;
+      var DEFAULT_CUSTOM_POINTS = '[[0,0],[120,0],[120,30],[40,30],[40,120],[0,120]]';
+      var PROFILE_PRESET_OPTIONS = [
+        ['rect', 'Rect'],
+        ['l_angle', 'L-Angle'],
+        ['c_channel', 'C-Channel'],
+        ['baseboard', 'Baseboard'],
+        ['custom', 'Custom Points']
+      ];
+      var ANCHOR_OPTIONS = [
+        'bottom_center',
+        'bottom_left',
+        'bottom_right',
+        'center',
+        'top_center',
+        'top_left',
+        'top_right',
+        'origin'
+      ];
+      var SOURCE_TYPE_OPTIONS = [
+        ['parametric_box', 'Parametric Box'],
+        ['parametric_cylinder', 'Parametric Cylinder'],
+        ['definition', 'Model Definition']
+      ];
+      var SPACING_MODE_OPTIONS = [
+        ['max_spacing', 'Max Spacing'],
+        ['fixed_spacing', 'Fixed Spacing'],
+        ['corners_only', 'Corners Only']
+      ];
+      var SPAN_TYPE_OPTIONS = [
+        ['panel', 'Panel'],
+        ['picket_rail', 'Picket Rail'],
+        ['custom_profile', 'Custom Profile']
+      ];
+      var FALLBACK_PROFILE_DEFAULTS = {
+        profile_name: 'Rect 100x200',
+        preset: 'rect',
+        width_mm: 100,
+        height_mm: 200,
+        thickness_mm: 10,
+        anchor: 'bottom_center',
+        offset_x_mm: 0,
+        offset_y_mm: 0,
+        rotation_deg: 0,
+        mirror_x: false,
+        material_name: '',
+        tag_name: '',
+        soften_angle_deg: 20,
+        cap_ends: true
+      };
+      var FALLBACK_MEMBER_DEFAULTS = {
+        profile: {
+          member_name: 'Profile Member',
+          enabled: true,
+          profile_spec: FALLBACK_PROFILE_DEFAULTS,
+          start_setback_mm: 0,
+          end_setback_mm: 0,
+          lateral_offset_mm: 0,
+          vertical_offset_mm: 0
+        },
+        component: {
+          member_name: 'Post',
+          enabled: true,
+          source_type: 'parametric_box',
+          definition_name: '',
+          width_mm: 80,
+          depth_mm: 80,
+          height_mm: 1000,
+          spacing_mm: 1500,
+          spacing_mode: 'max_spacing',
+          place_at_start: true,
+          place_at_end: true,
+          place_at_corners: true,
+          upright_z: true,
+          lateral_offset_mm: 0,
+          vertical_offset_mm: 0,
+          rotation_deg: 0,
+          material_name: '',
+          tag_name: ''
+        },
+        span: {
+          member_name: 'Span',
+          enabled: true,
+          span_type: 'panel',
+          source_component_member: '',
+          profile_spec: null,
+          width_mm: 20,
+          height_mm: 800,
+          clear_gap_mm: 20,
+          vertical_offset_mm: 100,
+          lateral_offset_mm: 0,
+          stepped_horizontal: false,
+          material_name: '',
+          tag_name: ''
+        }
+      };
+
       var isReady = false;
       var isBuilding = false;
+      var activeMode = 'single';
+      var selectionState = {
+        valid: false,
+        selected_assembly: null,
+        available_definitions: []
+      };
+      var availableDefinitions = [];
+      var cachedAssemblyPresets = {};
+      var cachedMemberDefaults = JSON.parse(JSON.stringify(FALLBACK_MEMBER_DEFAULTS));
+      var assemblyState = null;
 
       function el(id) {
         return document.getElementById(id);
+      }
+
+      function cloneData(value) {
+        return JSON.parse(JSON.stringify(value));
       }
 
       function numVal(id, fallback) {
@@ -355,29 +768,28 @@
         return Number.isFinite(val) ? val : fallback;
       }
 
-      // Build one effective parameter set for both preview and payload. Fields
-      // disabled for the active preset keep positive defaults.
-      function effectiveParameters() {
-        var preset = el('preset').value;
-        var usesSectionDims = preset !== 'custom';
-        var usesThickness = preset === 'l_angle' || preset === 'c_channel' || preset === 'baseboard';
-        return {
-          preset: preset,
-          width_mm: usesSectionDims ? numVal('width_mm', 100) : 100,
-          height_mm: usesSectionDims ? numVal('height_mm', 200) : 200,
-          thickness_mm: usesThickness ? numVal('thickness_mm', 10) : 10,
-          anchor: el('anchor').value,
-          offset_x_mm: numVal('offset_x_mm', 0),
-          offset_y_mm: numVal('offset_y_mm', 0),
-          rotation_deg: numVal('rotation_deg', 0),
-          soften_angle_deg: numVal('soften_angle_deg', 20),
-          mirror_x: el('mirror_x').checked,
-          cap_ends: el('cap_ends').checked
-        };
+      function isFiniteNumber(value) {
+        return typeof value === 'number' && Number.isFinite(value);
       }
 
-      function updateBuildButton() {
-        el('buildBtn').disabled = !isReady || isBuilding;
+      function parseStrictNumber(raw) {
+        if (typeof raw === 'number') {
+          return Number.isFinite(raw) ? raw : null;
+        }
+        if (typeof raw !== 'string') {
+          return null;
+        }
+        var trimmed = raw.trim();
+        if (!trimmed || !/^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/.test(trimmed)) {
+          return null;
+        }
+        var num = Number(trimmed);
+        return Number.isFinite(num) ? num : null;
+      }
+
+      function positiveOrFallback(raw, fallback) {
+        var num = parseStrictNumber(raw);
+        return num !== null && num > 0 ? num : fallback;
       }
 
       function setStatusBadge(node, message, state) {
@@ -411,6 +823,47 @@
         return node;
       }
 
+      function hasValidEdgePath() {
+        return Boolean(selectionState && selectionState.valid);
+      }
+
+      function hasValidSelectedAssembly() {
+        return Boolean(
+          selectionState &&
+          selectionState.selected_assembly &&
+          selectionState.selected_assembly.valid
+        );
+      }
+
+      function updateActionButtons() {
+        el('buildBtn').disabled = !isReady || isBuilding;
+        el('buildAsmBtn').disabled = !isReady || isBuilding || !hasValidEdgePath();
+        el('updateAsmBtn').disabled = !isReady || isBuilding || !hasValidSelectedAssembly();
+        el('loadSelectedAsmBtn').disabled = !isReady || isBuilding || !hasValidSelectedAssembly();
+      }
+
+      // ------------------------------------------------------------------
+      // Milestone 1: Single Profile preview & form logic
+      // ------------------------------------------------------------------
+      function effectiveParameters() {
+        var preset = el('preset').value;
+        var usesSectionDims = preset !== 'custom';
+        var usesThickness = preset === 'l_angle' || preset === 'c_channel' || preset === 'baseboard';
+        return {
+          preset: preset,
+          width_mm: usesSectionDims ? numVal('width_mm', 100) : 100,
+          height_mm: usesSectionDims ? numVal('height_mm', 200) : 200,
+          thickness_mm: usesThickness ? numVal('thickness_mm', 10) : 10,
+          anchor: el('anchor').value,
+          offset_x_mm: numVal('offset_x_mm', 0),
+          offset_y_mm: numVal('offset_y_mm', 0),
+          rotation_deg: numVal('rotation_deg', 0),
+          soften_angle_deg: numVal('soften_angle_deg', 20),
+          mirror_x: el('mirror_x').checked,
+          cap_ends: el('cap_ends').checked
+        };
+      }
+
       function generatePresetPoints(preset, w, h, t) {
         if (!(w > 0 && h > 0 && t > 0)) {
           return null;
@@ -434,13 +887,9 @@
         return null;
       }
 
-      function isFiniteNumber(value) {
-        return typeof value === 'number' && Number.isFinite(value);
-      }
-
-      function parseCustomPoints() {
+      function parsePointsText(text) {
         try {
-          var raw = JSON.parse(el('points_mm').value);
+          var raw = JSON.parse(String(text || ''));
           if (!Array.isArray(raw) || raw.length < 3) {
             return null;
           }
@@ -459,6 +908,10 @@
         } catch (_err) {
           return null;
         }
+      }
+
+      function parseCustomPoints() {
+        return parsePointsText(el('points_mm').value);
       }
 
       function transformPreviewPoints(rawPts, params) {
@@ -582,7 +1035,6 @@
           'stroke-linejoin': 'round'
         }));
 
-        // Path origin crosshair at (0, 0)
         svg.appendChild(createSvgNode('line', {
           x1: (pathOrigin[0] - 7).toFixed(2), y1: pathOrigin[1].toFixed(2),
           x2: (pathOrigin[0] + 7).toFixed(2), y2: pathOrigin[1].toFixed(2),
@@ -594,7 +1046,6 @@
           stroke: '#d63031', 'stroke-width': 1.5
         }));
 
-        // Profile anchor marker at (offset_x_mm, offset_y_mm)
         var anchorPt = toSvg(offX, offY);
         svg.appendChild(createSvgNode('circle', {
           cx: anchorPt[0].toFixed(2),
@@ -649,13 +1100,6 @@
         syncPresetControls();
       }
 
-      function updateSelectionBadge(selection) {
-        if (!selection) {
-          return;
-        }
-        setStatusBadge(el('selectionStatus'), selection.message, selection.valid ? 'ok' : 'err');
-      }
-
       function collectPayload() {
         var params = effectiveParameters();
         var payload = {
@@ -680,48 +1124,1425 @@
         return payload;
       }
 
+      // ------------------------------------------------------------------
+      // Milestone 2: Assembly State, Editors, Combined Preview & Validation
+      // ------------------------------------------------------------------
+      function createFallbackPresetSimpleRailing() {
+        return {
+          assembly_name: 'Simple Railing',
+          profile_members: [
+            {
+              member_name: 'Top Rail',
+              enabled: true,
+              profile_spec: {
+                profile_name: 'Top Rail',
+                preset: 'rect',
+                width_mm: 60,
+                height_mm: 40,
+                thickness_mm: 10,
+                anchor: 'bottom_center',
+                offset_x_mm: 0,
+                offset_y_mm: 0,
+                rotation_deg: 0,
+                mirror_x: false,
+                material_name: '',
+                tag_name: '',
+                soften_angle_deg: 20,
+                cap_ends: true
+              },
+              start_setback_mm: 0,
+              end_setback_mm: 0,
+              lateral_offset_mm: 0,
+              vertical_offset_mm: 1000
+            }
+          ],
+          component_members: [
+            cloneData(cachedMemberDefaults.component)
+          ],
+          span_members: [
+            {
+              member_name: 'Glass/Infill Panel',
+              enabled: true,
+              span_type: 'panel',
+              source_component_member: 'Post',
+              profile_spec: null,
+              width_mm: 20,
+              height_mm: 800,
+              clear_gap_mm: 20,
+              vertical_offset_mm: 100,
+              lateral_offset_mm: 0,
+              stepped_horizontal: false,
+              material_name: '',
+              tag_name: ''
+            }
+          ],
+          material_name: '',
+          tag_name: '',
+          soften_angle_deg: 20
+        };
+      }
+
+      function normalizeProfileState(rawProfile, fallbackName) {
+        var base = cloneData(FALLBACK_PROFILE_DEFAULTS);
+        var src = rawProfile || {};
+        base.profile_name = typeof src.profile_name === 'string' && src.profile_name ? src.profile_name : (fallbackName || base.profile_name);
+        base.preset = typeof src.preset === 'string' ? src.preset : 'rect';
+        base.width_mm = src.width_mm != null ? String(src.width_mm) : '100';
+        base.height_mm = src.height_mm != null ? String(src.height_mm) : '200';
+        base.thickness_mm = src.thickness_mm != null ? String(src.thickness_mm) : '10';
+        base.anchor = typeof src.anchor === 'string' ? src.anchor : 'bottom_center';
+        base.offset_x_mm = src.offset_x_mm != null ? String(src.offset_x_mm) : '0';
+        base.offset_y_mm = src.offset_y_mm != null ? String(src.offset_y_mm) : '0';
+        base.rotation_deg = src.rotation_deg != null ? String(src.rotation_deg) : '0';
+        base.mirror_x = Boolean(src.mirror_x);
+        base.cap_ends = src.cap_ends !== false;
+        base.material_name = typeof src.material_name === 'string' ? src.material_name : '';
+        base.tag_name = typeof src.tag_name === 'string' ? src.tag_name : '';
+        base.soften_angle_deg = src.soften_angle_deg != null ? String(src.soften_angle_deg) : '20';
+        base.points_text = Array.isArray(src.points_mm) && src.points_mm.length >= 3 ?
+          JSON.stringify(src.points_mm) : DEFAULT_CUSTOM_POINTS;
+        return base;
+      }
+
+      function normalizeProfileMemberState(raw) {
+        var def = cloneData(cachedMemberDefaults.profile || FALLBACK_MEMBER_DEFAULTS.profile);
+        var src = raw || {};
+        return {
+          member_name: src.member_name != null ? String(src.member_name) : def.member_name,
+          enabled: src.enabled !== false,
+          profile_spec: normalizeProfileState(src.profile_spec || def.profile_spec, src.member_name || def.member_name),
+          start_setback_mm: src.start_setback_mm != null ? String(src.start_setback_mm) : String(def.start_setback_mm),
+          end_setback_mm: src.end_setback_mm != null ? String(src.end_setback_mm) : String(def.end_setback_mm),
+          lateral_offset_mm: src.lateral_offset_mm != null ? String(src.lateral_offset_mm) : String(def.lateral_offset_mm),
+          vertical_offset_mm: src.vertical_offset_mm != null ? String(src.vertical_offset_mm) : String(def.vertical_offset_mm)
+        };
+      }
+
+      function normalizeComponentMemberState(raw) {
+        var def = cloneData(cachedMemberDefaults.component || FALLBACK_MEMBER_DEFAULTS.component);
+        var src = raw || {};
+        return {
+          member_name: src.member_name != null ? String(src.member_name) : def.member_name,
+          enabled: src.enabled !== false,
+          source_type: src.source_type || def.source_type,
+          definition_name: src.definition_name != null ? String(src.definition_name) : '',
+          width_mm: src.width_mm != null ? String(src.width_mm) : String(def.width_mm),
+          depth_mm: src.depth_mm != null ? String(src.depth_mm) : String(def.depth_mm),
+          height_mm: src.height_mm != null ? String(src.height_mm) : String(def.height_mm),
+          spacing_mm: src.spacing_mm != null ? String(src.spacing_mm) : String(def.spacing_mm),
+          spacing_mode: src.spacing_mode || def.spacing_mode,
+          place_at_start: src.place_at_start !== undefined ? Boolean(src.place_at_start) : Boolean(def.place_at_start),
+          place_at_end: src.place_at_end !== undefined ? Boolean(src.place_at_end) : Boolean(def.place_at_end),
+          place_at_corners: src.place_at_corners !== undefined ? Boolean(src.place_at_corners) : Boolean(def.place_at_corners),
+          upright_z: src.upright_z !== undefined ? Boolean(src.upright_z) : Boolean(def.upright_z),
+          lateral_offset_mm: src.lateral_offset_mm != null ? String(src.lateral_offset_mm) : String(def.lateral_offset_mm),
+          vertical_offset_mm: src.vertical_offset_mm != null ? String(src.vertical_offset_mm) : String(def.vertical_offset_mm),
+          rotation_deg: src.rotation_deg != null ? String(src.rotation_deg) : String(def.rotation_deg),
+          material_name: src.material_name != null ? String(src.material_name) : '',
+          tag_name: src.tag_name != null ? String(src.tag_name) : ''
+        };
+      }
+
+      function normalizeSpanMemberState(raw) {
+        var def = cloneData(cachedMemberDefaults.span || FALLBACK_MEMBER_DEFAULTS.span);
+        var src = raw || {};
+        var spanType = src.span_type || def.span_type;
+        var profileSpec = src.profile_spec ?
+          normalizeProfileState(src.profile_spec, src.member_name || def.member_name) :
+          (spanType === 'custom_profile' ? normalizeProfileState({ width_mm: 50, height_mm: 40 }, src.member_name || 'Span Profile') : null);
+        return {
+          member_name: src.member_name != null ? String(src.member_name) : def.member_name,
+          enabled: src.enabled !== false,
+          span_type: spanType,
+          source_component_member: src.source_component_member != null ? String(src.source_component_member) : '',
+          profile_spec: profileSpec,
+          width_mm: src.width_mm != null ? String(src.width_mm) : String(def.width_mm),
+          height_mm: src.height_mm != null ? String(src.height_mm) : String(def.height_mm),
+          clear_gap_mm: src.clear_gap_mm != null ? String(src.clear_gap_mm) : String(def.clear_gap_mm),
+          vertical_offset_mm: src.vertical_offset_mm != null ? String(src.vertical_offset_mm) : String(def.vertical_offset_mm),
+          lateral_offset_mm: src.lateral_offset_mm != null ? String(src.lateral_offset_mm) : String(def.lateral_offset_mm),
+          stepped_horizontal: Boolean(src.stepped_horizontal),
+          material_name: src.material_name != null ? String(src.material_name) : '',
+          tag_name: src.tag_name != null ? String(src.tag_name) : ''
+        };
+      }
+
+      function normalizeAssemblyState(raw) {
+        var src = raw || createFallbackPresetSimpleRailing();
+        return {
+          assembly_name: src.assembly_name != null ? String(src.assembly_name) : 'Simple Railing',
+          material_name: src.material_name != null ? String(src.material_name) : '',
+          tag_name: src.tag_name != null ? String(src.tag_name) : '',
+          soften_angle_deg: src.soften_angle_deg != null ? String(src.soften_angle_deg) : '20',
+          profile_members: Array.isArray(src.profile_members) ? src.profile_members.map(normalizeProfileMemberState) : [],
+          component_members: Array.isArray(src.component_members) ? src.component_members.map(normalizeComponentMemberState) : [],
+          span_members: Array.isArray(src.span_members) ? src.span_members.map(normalizeSpanMemberState) : []
+        };
+      }
+
+      function setAssemblyState(rawAssembly) {
+        assemblyState = normalizeAssemblyState(rawAssembly);
+        renderAllAssemblyUI();
+      }
+
+      function makeFieldWrap(labelText, control) {
+        var wrap = document.createElement('div');
+        wrap.className = 'field';
+        var lbl = document.createElement('label');
+        lbl.textContent = labelText;
+        wrap.appendChild(lbl);
+        wrap.appendChild(control);
+        return wrap;
+      }
+
+      function makeInputControl(type, value, step, min) {
+        var input = document.createElement('input');
+        input.type = type;
+        input.value = value != null ? String(value) : '';
+        if (type === 'number') {
+          input.step = step || 'any';
+          if (min != null) {
+            input.min = String(min);
+          }
+        }
+        return input;
+      }
+
+      function makeSelectControl(options, currentVal) {
+        var select = document.createElement('select');
+        for (var i = 0; i < options.length; i++) {
+          var item = options[i];
+          var opt = document.createElement('option');
+          if (Array.isArray(item)) {
+            opt.value = item[0];
+            opt.textContent = item[1];
+          } else {
+            opt.value = item;
+            opt.textContent = item;
+          }
+          select.appendChild(opt);
+        }
+        if (currentVal != null) {
+          select.value = String(currentVal);
+        }
+        return select;
+      }
+
+      function makeCheckControl(text, checked, onChange) {
+        var lbl = document.createElement('label');
+        lbl.className = 'check-label';
+        var cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.checked = Boolean(checked);
+        cb.addEventListener('change', function () {
+          onChange(cb.checked);
+        });
+        lbl.appendChild(cb);
+        lbl.appendChild(document.createTextNode(text));
+        return lbl;
+      }
+
+      function populateDefinitionSelect(selectEl, selectedName) {
+        while (selectEl.firstChild) {
+          selectEl.removeChild(selectEl.firstChild);
+        }
+        var emptyOpt = document.createElement('option');
+        emptyOpt.value = '';
+        emptyOpt.textContent = availableDefinitions.length ? '(Select definition)' : '(No component definitions)';
+        selectEl.appendChild(emptyOpt);
+
+        var seen = {};
+        for (var i = 0; i < availableDefinitions.length; i++) {
+          var defName = availableDefinitions[i];
+          seen[defName] = true;
+          var opt = document.createElement('option');
+          opt.value = defName;
+          opt.textContent = defName;
+          selectEl.appendChild(opt);
+        }
+        if (selectedName && !seen[selectedName]) {
+          var missingOpt = document.createElement('option');
+          missingOpt.value = selectedName;
+          missingOpt.textContent = selectedName + ' (not in model)';
+          selectEl.appendChild(missingOpt);
+        }
+        selectEl.value = selectedName || '';
+      }
+
+      function syncAllDefinitionSelects() {
+        var selects = el('componentMembersList').querySelectorAll('select[data-role="definition-select"]');
+        for (var i = 0; i < selects.length; i++) {
+          var idx = parseInt(selects[i].getAttribute('data-comp-index'), 10);
+          var current = assemblyState && assemblyState.component_members[idx] ?
+            assemblyState.component_members[idx].definition_name : selects[i].value;
+          populateDefinitionSelect(selects[i], current);
+        }
+      }
+
+      function populateSpanSourceSelect(selectEl, selectedName) {
+        while (selectEl.firstChild) {
+          selectEl.removeChild(selectEl.firstChild);
+        }
+        var segOpt = document.createElement('option');
+        segOpt.value = '';
+        segOpt.textContent = '(Path Segments)';
+        selectEl.appendChild(segOpt);
+
+        var seen = {};
+        var comps = assemblyState ? assemblyState.component_members : [];
+        for (var i = 0; i < comps.length; i++) {
+          var cname = comps[i].member_name;
+          if (!cname || seen[cname]) {
+            continue;
+          }
+          seen[cname] = true;
+          var opt = document.createElement('option');
+          opt.value = cname;
+          opt.textContent = cname;
+          selectEl.appendChild(opt);
+        }
+        if (selectedName && !seen[selectedName]) {
+          var customOpt = document.createElement('option');
+          customOpt.value = selectedName;
+          customOpt.textContent = selectedName + ' (missing)';
+          selectEl.appendChild(customOpt);
+        }
+        selectEl.value = selectedName || '';
+      }
+
+      function syncSpanSourceSelectors() {
+        var selects = el('spanMembersList').querySelectorAll('select[data-role="span-source-select"]');
+        for (var i = 0; i < selects.length; i++) {
+          var idx = parseInt(selects[i].getAttribute('data-span-index'), 10);
+          var current = assemblyState && assemblyState.span_members[idx] ?
+            assemblyState.span_members[idx].source_component_member : selects[i].value;
+          populateSpanSourceSelect(selects[i], current);
+        }
+      }
+
+      function buildProfileEditorBlock(profState, onChange) {
+        var container = document.createElement('div');
+        container.className = 'stack';
+
+        var row1 = document.createElement('div');
+        row1.className = 'grid-2';
+        var presetSel = makeSelectControl(PROFILE_PRESET_OPTIONS, profState.preset);
+        var anchorSel = makeSelectControl(ANCHOR_OPTIONS, profState.anchor);
+        row1.appendChild(makeFieldWrap('Preset', presetSel));
+        row1.appendChild(makeFieldWrap('Anchor', anchorSel));
+        container.appendChild(row1);
+
+        var row2 = document.createElement('div');
+        row2.className = 'grid-4';
+        var wIn = makeInputControl('number', profState.width_mm, 'any', '0.1');
+        var hIn = makeInputControl('number', profState.height_mm, 'any', '0.1');
+        var tIn = makeInputControl('number', profState.thickness_mm, 'any', '0.1');
+        var rotIn = makeInputControl('number', profState.rotation_deg, 'any');
+        row2.appendChild(makeFieldWrap('W (mm)', wIn));
+        row2.appendChild(makeFieldWrap('H (mm)', hIn));
+        row2.appendChild(makeFieldWrap('Thick (mm)', tIn));
+        row2.appendChild(makeFieldWrap('Rot (deg)', rotIn));
+        container.appendChild(row2);
+
+        var customWrap = document.createElement('div');
+        customWrap.className = 'field';
+        var customLbl = document.createElement('label');
+        customLbl.textContent = 'Custom Points [[x_mm, y_mm], ...]';
+        var pointsArea = document.createElement('textarea');
+        pointsArea.value = profState.points_text || DEFAULT_CUSTOM_POINTS;
+        customWrap.appendChild(customLbl);
+        customWrap.appendChild(pointsArea);
+        container.appendChild(customWrap);
+
+        var checks = document.createElement('div');
+        checks.className = 'checks';
+        checks.appendChild(makeCheckControl('Mirror X', profState.mirror_x, function (val) {
+          profState.mirror_x = val;
+          onChange();
+        }));
+        checks.appendChild(makeCheckControl('Cap Ends', profState.cap_ends, function (val) {
+          profState.cap_ends = val;
+          onChange();
+        }));
+        container.appendChild(checks);
+
+        function syncEnabledFields() {
+          var p = profState.preset;
+          var isCustom = p === 'custom';
+          var isRect = p === 'rect';
+          customWrap.classList.toggle('hidden', !isCustom);
+          wIn.disabled = isCustom;
+          hIn.disabled = isCustom;
+          tIn.disabled = isCustom || isRect;
+        }
+
+        presetSel.addEventListener('change', function () {
+          profState.preset = presetSel.value;
+          syncEnabledFields();
+          onChange();
+        });
+        anchorSel.addEventListener('change', function () {
+          profState.anchor = anchorSel.value;
+          onChange();
+        });
+        wIn.addEventListener('input', function () { profState.width_mm = wIn.value; onChange(); });
+        hIn.addEventListener('input', function () { profState.height_mm = hIn.value; onChange(); });
+        tIn.addEventListener('input', function () { profState.thickness_mm = tIn.value; onChange(); });
+        rotIn.addEventListener('input', function () { profState.rotation_deg = rotIn.value; onChange(); });
+        pointsArea.addEventListener('input', function () { profState.points_text = pointsArea.value; onChange(); });
+
+        syncEnabledFields();
+        return container;
+      }
+
+      function renderProfileMembers() {
+        var list = el('profileMembersList');
+        while (list.firstChild) {
+          list.removeChild(list.firstChild);
+        }
+        var members = assemblyState ? assemblyState.profile_members : [];
+        if (!members.length) {
+          var empty = document.createElement('div');
+          empty.className = 'empty-hint';
+          empty.textContent = 'No profile members. Click + Add Profile to add one.';
+          list.appendChild(empty);
+          return;
+        }
+
+        for (var i = 0; i < members.length; i++) {
+          (function (index) {
+            var member = members[index];
+            var card = document.createElement('div');
+            card.className = 'member-card';
+
+            var head = document.createElement('div');
+            head.className = 'member-head';
+            var enCb = document.createElement('input');
+            enCb.type = 'checkbox';
+            enCb.checked = Boolean(member.enabled);
+            enCb.title = 'Enabled';
+            enCb.addEventListener('change', function () {
+              member.enabled = enCb.checked;
+              renderAssemblyPreview();
+            });
+            var nameIn = makeInputControl('text', member.member_name);
+            nameIn.placeholder = 'Profile Member Name';
+            nameIn.addEventListener('input', function () {
+              member.member_name = nameIn.value;
+              renderAssemblyPreview();
+            });
+            var remBtn = document.createElement('button');
+            remBtn.type = 'button';
+            remBtn.className = 'small danger';
+            remBtn.textContent = 'Remove';
+            remBtn.addEventListener('click', function () {
+              assemblyState.profile_members.splice(index, 1);
+              renderProfileMembers();
+              renderAssemblyPreview();
+            });
+            head.appendChild(enCb);
+            head.appendChild(nameIn);
+            head.appendChild(remBtn);
+            card.appendChild(head);
+
+            card.appendChild(buildProfileEditorBlock(member.profile_spec, renderAssemblyPreview));
+
+            var offsets = document.createElement('div');
+            offsets.className = 'grid-4';
+            var latIn = makeInputControl('number', member.lateral_offset_mm, 'any');
+            var vertIn = makeInputControl('number', member.vertical_offset_mm, 'any');
+            var sSetIn = makeInputControl('number', member.start_setback_mm, 'any', '0');
+            var eSetIn = makeInputControl('number', member.end_setback_mm, 'any', '0');
+            latIn.addEventListener('input', function () { member.lateral_offset_mm = latIn.value; renderAssemblyPreview(); });
+            vertIn.addEventListener('input', function () { member.vertical_offset_mm = vertIn.value; renderAssemblyPreview(); });
+            sSetIn.addEventListener('input', function () { member.start_setback_mm = sSetIn.value; });
+            eSetIn.addEventListener('input', function () { member.end_setback_mm = eSetIn.value; });
+            offsets.appendChild(makeFieldWrap('Lat Off (mm)', latIn));
+            offsets.appendChild(makeFieldWrap('Vert Off (mm)', vertIn));
+            offsets.appendChild(makeFieldWrap('Start Setback', sSetIn));
+            offsets.appendChild(makeFieldWrap('End Setback', eSetIn));
+            card.appendChild(offsets);
+
+            list.appendChild(card);
+          })(i);
+        }
+      }
+
+      function renderComponentMembers() {
+        var list = el('componentMembersList');
+        while (list.firstChild) {
+          list.removeChild(list.firstChild);
+        }
+        var members = assemblyState ? assemblyState.component_members : [];
+        if (!members.length) {
+          var empty = document.createElement('div');
+          empty.className = 'empty-hint';
+          empty.textContent = 'No component members. Click + Add Component to add one.';
+          list.appendChild(empty);
+          return;
+        }
+
+        for (var i = 0; i < members.length; i++) {
+          (function (index) {
+            var member = members[index];
+            var card = document.createElement('div');
+            card.className = 'member-card';
+
+            var head = document.createElement('div');
+            head.className = 'member-head';
+            var enCb = document.createElement('input');
+            enCb.type = 'checkbox';
+            enCb.checked = Boolean(member.enabled);
+            enCb.title = 'Enabled';
+            enCb.addEventListener('change', function () {
+              member.enabled = enCb.checked;
+              renderAssemblyPreview();
+            });
+            var nameIn = makeInputControl('text', member.member_name);
+            nameIn.placeholder = 'Component Member Name';
+            nameIn.addEventListener('input', function () {
+              member.member_name = nameIn.value;
+              syncSpanSourceSelectors();
+              renderAssemblyPreview();
+            });
+            var remBtn = document.createElement('button');
+            remBtn.type = 'button';
+            remBtn.className = 'small danger';
+            remBtn.textContent = 'Remove';
+            remBtn.addEventListener('click', function () {
+              assemblyState.component_members.splice(index, 1);
+              renderComponentMembers();
+              syncSpanSourceSelectors();
+              renderAssemblyPreview();
+            });
+            head.appendChild(enCb);
+            head.appendChild(nameIn);
+            head.appendChild(remBtn);
+            card.appendChild(head);
+
+            var srcRow = document.createElement('div');
+            srcRow.className = 'grid-2';
+            var srcSel = makeSelectControl(SOURCE_TYPE_OPTIONS, member.source_type);
+            var defSel = makeSelectControl([], member.definition_name);
+            defSel.setAttribute('data-role', 'definition-select');
+            defSel.setAttribute('data-comp-index', String(index));
+            populateDefinitionSelect(defSel, member.definition_name);
+            var defWrap = makeFieldWrap('Definition Name', defSel);
+            srcRow.appendChild(makeFieldWrap('Source Type', srcSel));
+            srcRow.appendChild(defWrap);
+            card.appendChild(srcRow);
+
+            var dimRow = document.createElement('div');
+            dimRow.className = 'grid-3';
+            var wIn = makeInputControl('number', member.width_mm, 'any', '0.1');
+            var dIn = makeInputControl('number', member.depth_mm, 'any', '0.1');
+            var hIn = makeInputControl('number', member.height_mm, 'any', '0.1');
+            dimRow.appendChild(makeFieldWrap('Width (mm)', wIn));
+            dimRow.appendChild(makeFieldWrap('Depth (mm)', dIn));
+            dimRow.appendChild(makeFieldWrap('Height (mm)', hIn));
+            card.appendChild(dimRow);
+
+            var spaceRow = document.createElement('div');
+            spaceRow.className = 'grid-2';
+            var modeSel = makeSelectControl(SPACING_MODE_OPTIONS, member.spacing_mode);
+            var spacingIn = makeInputControl('number', member.spacing_mm, 'any', '0.1');
+            spaceRow.appendChild(makeFieldWrap('Spacing Mode', modeSel));
+            spaceRow.appendChild(makeFieldWrap('Spacing (mm)', spacingIn));
+            card.appendChild(spaceRow);
+
+            var offRow = document.createElement('div');
+            offRow.className = 'grid-3';
+            var latIn = makeInputControl('number', member.lateral_offset_mm, 'any');
+            var vertIn = makeInputControl('number', member.vertical_offset_mm, 'any');
+            var rotIn = makeInputControl('number', member.rotation_deg, 'any');
+            offRow.appendChild(makeFieldWrap('Lat Off (mm)', latIn));
+            offRow.appendChild(makeFieldWrap('Vert Off (mm)', vertIn));
+            offRow.appendChild(makeFieldWrap('Rot (deg)', rotIn));
+            card.appendChild(offRow);
+
+            var checks = document.createElement('div');
+            checks.className = 'checks';
+            checks.appendChild(makeCheckControl('Start', member.place_at_start, function (v) { member.place_at_start = v; }));
+            checks.appendChild(makeCheckControl('End', member.place_at_end, function (v) { member.place_at_end = v; }));
+            checks.appendChild(makeCheckControl('Corners', member.place_at_corners, function (v) { member.place_at_corners = v; }));
+            checks.appendChild(makeCheckControl('Upright Z', member.upright_z, function (v) { member.upright_z = v; }));
+            card.appendChild(checks);
+
+            var metaRow = document.createElement('div');
+            metaRow.className = 'grid-2';
+            var matIn = makeInputControl('text', member.material_name);
+            var tagIn = makeInputControl('text', member.tag_name);
+            matIn.placeholder = 'Override material';
+            tagIn.placeholder = 'Override tag';
+            metaRow.appendChild(makeFieldWrap('Material', matIn));
+            metaRow.appendChild(makeFieldWrap('Tag / Layer', tagIn));
+            card.appendChild(metaRow);
+
+            function syncComponentControls() {
+              var isDef = member.source_type === 'definition';
+              var isCorners = member.spacing_mode === 'corners_only';
+              defSel.disabled = !isDef;
+              wIn.disabled = isDef;
+              dIn.disabled = isDef;
+              hIn.disabled = isDef;
+              spacingIn.disabled = isCorners;
+            }
+
+            srcSel.addEventListener('change', function () {
+              member.source_type = srcSel.value;
+              syncComponentControls();
+              renderAssemblyPreview();
+            });
+            defSel.addEventListener('change', function () {
+              member.definition_name = defSel.value;
+            });
+            wIn.addEventListener('input', function () { member.width_mm = wIn.value; renderAssemblyPreview(); });
+            dIn.addEventListener('input', function () { member.depth_mm = dIn.value; renderAssemblyPreview(); });
+            hIn.addEventListener('input', function () { member.height_mm = hIn.value; renderAssemblyPreview(); });
+            modeSel.addEventListener('change', function () {
+              member.spacing_mode = modeSel.value;
+              syncComponentControls();
+            });
+            spacingIn.addEventListener('input', function () { member.spacing_mm = spacingIn.value; });
+            latIn.addEventListener('input', function () { member.lateral_offset_mm = latIn.value; renderAssemblyPreview(); });
+            vertIn.addEventListener('input', function () { member.vertical_offset_mm = vertIn.value; renderAssemblyPreview(); });
+            rotIn.addEventListener('input', function () { member.rotation_deg = rotIn.value; renderAssemblyPreview(); });
+            matIn.addEventListener('input', function () { member.material_name = matIn.value; });
+            tagIn.addEventListener('input', function () { member.tag_name = tagIn.value; });
+
+            syncComponentControls();
+            list.appendChild(card);
+          })(i);
+        }
+      }
+
+      function renderSpanMembers() {
+        var list = el('spanMembersList');
+        while (list.firstChild) {
+          list.removeChild(list.firstChild);
+        }
+        var members = assemblyState ? assemblyState.span_members : [];
+        if (!members.length) {
+          var empty = document.createElement('div');
+          empty.className = 'empty-hint';
+          empty.textContent = 'No span members. Click + Add Span to add one.';
+          list.appendChild(empty);
+          return;
+        }
+
+        for (var i = 0; i < members.length; i++) {
+          (function (index) {
+            var member = members[index];
+            var card = document.createElement('div');
+            card.className = 'member-card';
+
+            var head = document.createElement('div');
+            head.className = 'member-head';
+            var enCb = document.createElement('input');
+            enCb.type = 'checkbox';
+            enCb.checked = Boolean(member.enabled);
+            enCb.title = 'Enabled';
+            enCb.addEventListener('change', function () {
+              member.enabled = enCb.checked;
+              renderAssemblyPreview();
+            });
+            var nameIn = makeInputControl('text', member.member_name);
+            nameIn.placeholder = 'Span Member Name';
+            nameIn.addEventListener('input', function () {
+              member.member_name = nameIn.value;
+              renderAssemblyPreview();
+            });
+            var remBtn = document.createElement('button');
+            remBtn.type = 'button';
+            remBtn.className = 'small danger';
+            remBtn.textContent = 'Remove';
+            remBtn.addEventListener('click', function () {
+              assemblyState.span_members.splice(index, 1);
+              renderSpanMembers();
+              renderAssemblyPreview();
+            });
+            head.appendChild(enCb);
+            head.appendChild(nameIn);
+            head.appendChild(remBtn);
+            card.appendChild(head);
+
+            var topRow = document.createElement('div');
+            topRow.className = 'grid-2';
+            var typeSel = makeSelectControl(SPAN_TYPE_OPTIONS, member.span_type);
+            var srcCompSel = makeSelectControl([], member.source_component_member);
+            srcCompSel.setAttribute('data-role', 'span-source-select');
+            srcCompSel.setAttribute('data-span-index', String(index));
+            populateSpanSourceSelect(srcCompSel, member.source_component_member);
+            topRow.appendChild(makeFieldWrap('Span Type', typeSel));
+            topRow.appendChild(makeFieldWrap('Between Component', srcCompSel));
+            card.appendChild(topRow);
+
+            var dimRow = document.createElement('div');
+            dimRow.className = 'grid-3';
+            var wIn = makeInputControl('number', member.width_mm, 'any', '0.1');
+            var hIn = makeInputControl('number', member.height_mm, 'any', '0.1');
+            var gapIn = makeInputControl('number', member.clear_gap_mm, 'any', '0');
+            dimRow.appendChild(makeFieldWrap('Width (mm)', wIn));
+            dimRow.appendChild(makeFieldWrap('Height (mm)', hIn));
+            dimRow.appendChild(makeFieldWrap('Clear Gap (mm)', gapIn));
+            card.appendChild(dimRow);
+
+            var offRow = document.createElement('div');
+            offRow.className = 'grid-2';
+            var latIn = makeInputControl('number', member.lateral_offset_mm, 'any');
+            var vertIn = makeInputControl('number', member.vertical_offset_mm, 'any');
+            offRow.appendChild(makeFieldWrap('Lat Off (mm)', latIn));
+            offRow.appendChild(makeFieldWrap('Vert Off (mm)', vertIn));
+            card.appendChild(offRow);
+
+            var checks = document.createElement('div');
+            checks.className = 'checks';
+            checks.appendChild(makeCheckControl('Stepped Horizontal', member.stepped_horizontal, function (v) {
+              member.stepped_horizontal = v;
+            }));
+            card.appendChild(checks);
+
+            var metaRow = document.createElement('div');
+            metaRow.className = 'grid-2';
+            var matIn = makeInputControl('text', member.material_name);
+            var tagIn = makeInputControl('text', member.tag_name);
+            matIn.placeholder = 'Override material';
+            tagIn.placeholder = 'Override tag';
+            metaRow.appendChild(makeFieldWrap('Material', matIn));
+            metaRow.appendChild(makeFieldWrap('Tag / Layer', tagIn));
+            card.appendChild(metaRow);
+
+            var customBox = document.createElement('div');
+            customBox.className = 'sub-box';
+            var customTitle = document.createElement('div');
+            customTitle.className = 'sub-box-title';
+            customTitle.textContent = 'Custom Span Profile';
+            customBox.appendChild(customTitle);
+            if (!member.profile_spec) {
+              member.profile_spec = normalizeProfileState({ width_mm: 50, height_mm: 40 }, member.member_name);
+            }
+            customBox.appendChild(buildProfileEditorBlock(member.profile_spec, renderAssemblyPreview));
+            card.appendChild(customBox);
+
+            function syncSpanControls() {
+              var isCustom = member.span_type === 'custom_profile';
+              wIn.disabled = isCustom;
+              hIn.disabled = isCustom;
+              customBox.classList.toggle('hidden', !isCustom);
+            }
+
+            typeSel.addEventListener('change', function () {
+              member.span_type = typeSel.value;
+              if (member.span_type === 'custom_profile' && !member.profile_spec) {
+                member.profile_spec = normalizeProfileState({ width_mm: 50, height_mm: 40 }, member.member_name);
+              }
+              syncSpanControls();
+              renderAssemblyPreview();
+            });
+            srcCompSel.addEventListener('change', function () {
+              member.source_component_member = srcCompSel.value;
+            });
+            wIn.addEventListener('input', function () { member.width_mm = wIn.value; renderAssemblyPreview(); });
+            hIn.addEventListener('input', function () { member.height_mm = hIn.value; renderAssemblyPreview(); });
+            gapIn.addEventListener('input', function () { member.clear_gap_mm = gapIn.value; });
+            latIn.addEventListener('input', function () { member.lateral_offset_mm = latIn.value; renderAssemblyPreview(); });
+            vertIn.addEventListener('input', function () { member.vertical_offset_mm = vertIn.value; renderAssemblyPreview(); });
+            matIn.addEventListener('input', function () { member.material_name = matIn.value; });
+            tagIn.addEventListener('input', function () { member.tag_name = tagIn.value; });
+
+            syncSpanControls();
+            list.appendChild(card);
+          })(i);
+        }
+      }
+
+      function renderAllAssemblyUI() {
+        if (!assemblyState) {
+          return;
+        }
+        el('asm_name').value = assemblyState.assembly_name;
+        el('asm_material_name').value = assemblyState.material_name;
+        el('asm_tag_name').value = assemblyState.tag_name;
+        el('asm_soften_angle_deg').value = assemblyState.soften_angle_deg;
+        renderProfileMembers();
+        renderComponentMembers();
+        renderSpanMembers();
+        renderAssemblyPreview();
+      }
+
+      function profilePolygonForPreview(profState, extraLat, extraVert) {
+        if (!profState) {
+          return null;
+        }
+        var preset = profState.preset || 'rect';
+        var w = preset === 'custom' ? 100 : parseStrictNumber(profState.width_mm);
+        var h = preset === 'custom' ? 200 : parseStrictNumber(profState.height_mm);
+        var usesThickness = preset === 'l_angle' || preset === 'c_channel' || preset === 'baseboard';
+        var t = usesThickness ? parseStrictNumber(profState.thickness_mm) : 10;
+        var rot = parseStrictNumber(profState.rotation_deg);
+        var baseOx = parseStrictNumber(profState.offset_x_mm);
+        var baseOy = parseStrictNumber(profState.offset_y_mm);
+        if (w === null || h === null || t === null || rot === null || baseOx === null || baseOy === null) {
+          return null;
+        }
+        var rawPts = preset === 'custom' ?
+          parsePointsText(profState.points_text) :
+          generatePresetPoints(preset, w, h, t);
+        if (!rawPts) {
+          return null;
+        }
+        return transformPreviewPoints(rawPts, {
+          anchor: profState.anchor || 'bottom_center',
+          mirror_x: Boolean(profState.mirror_x),
+          rotation_deg: rot,
+          offset_x_mm: baseOx + extraLat,
+          offset_y_mm: baseOy + extraVert
+        });
+      }
+
+      function collectAssemblyPreviewShapes() {
+        var shapes = [];
+        var invalidCount = 0;
+        if (!assemblyState) {
+          return { shapes: shapes, invalidCount: 0 };
+        }
+
+        var i;
+        for (i = 0; i < assemblyState.profile_members.length; i++) {
+          var pm = assemblyState.profile_members[i];
+          if (!pm.enabled) {
+            continue;
+          }
+          var pLat = parseStrictNumber(pm.lateral_offset_mm);
+          var pVert = parseStrictNumber(pm.vertical_offset_mm);
+          var poly = (pLat === null || pVert === null) ? null : profilePolygonForPreview(pm.profile_spec, pLat, pVert);
+          if (!poly) {
+            invalidCount++;
+            continue;
+          }
+          shapes.push({ kind: 'profile', label: pm.member_name || 'Profile', points: poly });
+        }
+
+        for (i = 0; i < assemblyState.component_members.length; i++) {
+          var cm = assemblyState.component_members[i];
+          if (!cm.enabled) {
+            continue;
+          }
+          var isDefComp = cm.source_type === 'definition';
+          var cw = isDefComp ? positiveOrFallback(cm.width_mm, 80) : parseStrictNumber(cm.width_mm);
+          var cd = isDefComp ? positiveOrFallback(cm.depth_mm, 80) : parseStrictNumber(cm.depth_mm);
+          var ch = isDefComp ? positiveOrFallback(cm.height_mm, 1000) : parseStrictNumber(cm.height_mm);
+          var cLat = parseStrictNumber(cm.lateral_offset_mm);
+          var cVert = parseStrictNumber(cm.vertical_offset_mm);
+          var cRot = parseStrictNumber(cm.rotation_deg);
+          if (cw === null || cd === null || ch === null || cLat === null || cVert === null || cRot === null ||
+              cw <= 0 || cd <= 0 || ch <= 0) {
+            invalidCount++;
+            continue;
+          }
+          var rad = (cRot * Math.PI) / 180.0;
+          var effW = Math.abs(cw * Math.cos(rad)) + Math.abs(cd * Math.sin(rad));
+          var halfW = Math.max(effW * 0.5, 0.5);
+          shapes.push({
+            kind: 'component',
+            sourceType: cm.source_type,
+            label: cm.member_name || 'Component',
+            minX: cLat - halfW,
+            maxX: cLat + halfW,
+            minY: cVert,
+            maxY: cVert + ch,
+            centerX: cLat
+          });
+        }
+
+        for (i = 0; i < assemblyState.span_members.length; i++) {
+          var sm = assemblyState.span_members[i];
+          if (!sm.enabled) {
+            continue;
+          }
+          var sLat = parseStrictNumber(sm.lateral_offset_mm);
+          var sVert = parseStrictNumber(sm.vertical_offset_mm);
+          if (sLat === null || sVert === null) {
+            invalidCount++;
+            continue;
+          }
+          if (sm.span_type === 'custom_profile') {
+            var spPoly = profilePolygonForPreview(sm.profile_spec, sLat, sVert);
+            if (!spPoly) {
+              invalidCount++;
+              continue;
+            }
+            shapes.push({ kind: 'span_poly', label: sm.member_name || 'Span', points: spPoly });
+          } else {
+            var sw = parseStrictNumber(sm.width_mm);
+            var sh = parseStrictNumber(sm.height_mm);
+            if (sw === null || sh === null || sw <= 0 || sh <= 0) {
+              invalidCount++;
+              continue;
+            }
+            var sHalfW = Math.max(sw * 0.5, 0.5);
+            shapes.push({
+              kind: 'span_rect',
+              spanType: sm.span_type,
+              label: sm.member_name || 'Span',
+              minX: sLat - sHalfW,
+              maxX: sLat + sHalfW,
+              minY: sVert,
+              maxY: sVert + sh,
+              centerX: sLat,
+              width: sw,
+              height: sh
+            });
+          }
+        }
+        return { shapes: shapes, invalidCount: invalidCount };
+      }
+
+      function renderAssemblyPreview() {
+        var svg = el('assemblyPreviewSvg');
+        while (svg.firstChild) {
+          svg.removeChild(svg.firstChild);
+        }
+
+        var collected = collectAssemblyPreviewShapes();
+        var shapes = collected.shapes;
+        if (!shapes.length) {
+          el('assemblyPreviewDims').textContent = collected.invalidCount ?
+            'Invalid member geometry' : 'No active members';
+          var msg = createSvgNode('text', {
+            x: ASM_SVG_W / 2,
+            y: ASM_SVG_H / 2,
+            'text-anchor': 'middle',
+            fill: collected.invalidCount ? '#a61d24' : '#5a6778',
+            'font-size': 12
+          });
+          msg.textContent = collected.invalidCount ?
+            'Fix invalid dimensions or points to preview' :
+            'Enable or add a member to preview cross-section';
+          svg.appendChild(msg);
+          return;
+        }
+
+        var allX = [0];
+        var allY = [0];
+        var shapeXs = [];
+        var shapeYs = [];
+        var i;
+        var j;
+        for (i = 0; i < shapes.length; i++) {
+          var s = shapes[i];
+          if (s.points) {
+            for (j = 0; j < s.points.length; j++) {
+              allX.push(s.points[j][0]);
+              allY.push(s.points[j][1]);
+              shapeXs.push(s.points[j][0]);
+              shapeYs.push(s.points[j][1]);
+            }
+          } else {
+            allX.push(s.minX, s.maxX);
+            allY.push(s.minY, s.maxY);
+            shapeXs.push(s.minX, s.maxX);
+            shapeYs.push(s.minY, s.maxY);
+          }
+        }
+
+        var minX = Math.min.apply(null, allX);
+        var maxX = Math.max.apply(null, allX);
+        var minY = Math.min.apply(null, allY);
+        var maxY = Math.max.apply(null, allY);
+        var spanX = Math.max(maxX - minX, 1);
+        var spanY = Math.max(maxY - minY, 1);
+        var pad = 26;
+        var scale = Math.min((ASM_SVG_W - pad * 2) / spanX, (ASM_SVG_H - pad * 2) / spanY);
+        if (!Number.isFinite(scale) || scale <= 0) {
+          return;
+        }
+
+        var midX = (minX + maxX) * 0.5;
+        var midY = (minY + maxY) * 0.5;
+        var ox = ASM_SVG_W * 0.5 - midX * scale;
+        var oy = ASM_SVG_H * 0.5 + midY * scale;
+
+        function toSvg(xMm, yMm) {
+          return [ox + xMm * scale, oy - yMm * scale];
+        }
+
+        var originPt = toSvg(0, 0);
+        svg.appendChild(createSvgNode('line', {
+          x1: 0, y1: originPt[1].toFixed(2), x2: ASM_SVG_W, y2: originPt[1].toFixed(2),
+          stroke: '#e3e8ef', 'stroke-width': 1
+        }));
+        svg.appendChild(createSvgNode('line', {
+          x1: originPt[0].toFixed(2), y1: 0, x2: originPt[0].toFixed(2), y2: ASM_SVG_H,
+          stroke: '#e3e8ef', 'stroke-width': 1
+        }));
+
+        // Draw Components first (background), then Spans, then Profiles (foreground).
+        var order = ['component', 'span_rect', 'span_poly', 'profile'];
+        for (var o = 0; o < order.length; o++) {
+          var targetKind = order[o];
+          for (i = 0; i < shapes.length; i++) {
+            var item = shapes[i];
+            if (item.kind !== targetKind) {
+              continue;
+            }
+            var g = createSvgNode('g', {});
+            var titleNode = createSvgNode('title', {});
+            titleNode.textContent = item.label;
+            g.appendChild(titleNode);
+
+            if (item.points) {
+              var polyPts = item.points.map(function (pt) {
+                var mapped = toSvg(pt[0], pt[1]);
+                return mapped[0].toFixed(2) + ',' + mapped[1].toFixed(2);
+              }).join(' ');
+              var isSpan = item.kind === 'span_poly';
+              g.appendChild(createSvgNode('polygon', {
+                points: polyPts,
+                fill: isSpan ? 'rgba(217, 119, 6, 0.22)' : 'rgba(29, 95, 214, 0.22)',
+                stroke: isSpan ? '#d97706' : '#1d5fd6',
+                'stroke-width': 1.8,
+                'stroke-linejoin': 'round'
+              }));
+            } else {
+              var tl = toSvg(item.minX, item.maxY);
+              var br = toSvg(item.maxX, item.minY);
+              var rx = Math.min(tl[0], br[0]);
+              var ry = Math.min(tl[1], br[1]);
+              var rw = Math.max(Math.abs(br[0] - tl[0]), 2);
+              var rh = Math.max(Math.abs(br[1] - tl[1]), 2);
+              var isComp = item.kind === 'component';
+              var rectAttrs = {
+                x: rx.toFixed(2),
+                y: ry.toFixed(2),
+                width: rw.toFixed(2),
+                height: rh.toFixed(2),
+                fill: isComp ? 'rgba(20, 108, 53, 0.14)' : 'rgba(217, 119, 6, 0.16)',
+                stroke: isComp ? '#146c35' : '#d97706',
+                'stroke-width': 1.5
+              };
+              if (isComp && item.sourceType === 'definition') {
+                rectAttrs['stroke-dasharray'] = '4 2';
+              }
+              g.appendChild(createSvgNode('rect', rectAttrs));
+
+              if (isComp && item.sourceType === 'parametric_cylinder') {
+                var cx = toSvg(item.centerX, 0)[0];
+                g.appendChild(createSvgNode('line', {
+                  x1: cx.toFixed(2), y1: ry.toFixed(2),
+                  x2: cx.toFixed(2), y2: (ry + rh).toFixed(2),
+                  stroke: '#146c35', 'stroke-width': 1, 'stroke-dasharray': '3 2'
+                }));
+              }
+              if (!isComp && item.spanType === 'picket_rail') {
+                var railH = Math.min(30, item.height * 0.25);
+                var bottomRailY = toSvg(0, item.minY + railH)[1];
+                var topRailY = toSvg(0, item.maxY - railH)[1];
+                g.appendChild(createSvgNode('line', {
+                  x1: rx.toFixed(2), y1: bottomRailY.toFixed(2),
+                  x2: (rx + rw).toFixed(2), y2: bottomRailY.toFixed(2),
+                  stroke: '#d97706', 'stroke-width': 1.2
+                }));
+                g.appendChild(createSvgNode('line', {
+                  x1: rx.toFixed(2), y1: topRailY.toFixed(2),
+                  x2: (rx + rw).toFixed(2), y2: topRailY.toFixed(2),
+                  stroke: '#d97706', 'stroke-width': 1.2
+                }));
+              }
+            }
+            svg.appendChild(g);
+          }
+        }
+
+        // Red origin crosshair at (0, 0)
+        svg.appendChild(createSvgNode('line', {
+          x1: (originPt[0] - 7).toFixed(2), y1: originPt[1].toFixed(2),
+          x2: (originPt[0] + 7).toFixed(2), y2: originPt[1].toFixed(2),
+          stroke: '#d63031', 'stroke-width': 1.5
+        }));
+        svg.appendChild(createSvgNode('line', {
+          x1: originPt[0].toFixed(2), y1: (originPt[1] - 7).toFixed(2),
+          x2: originPt[0].toFixed(2), y2: (originPt[1] + 7).toFixed(2),
+          stroke: '#d63031', 'stroke-width': 1.5
+        }));
+
+        var sMinX = Math.min.apply(null, shapeXs);
+        var sMaxX = Math.max.apply(null, shapeXs);
+        var sMinY = Math.min.apply(null, shapeYs);
+        var sMaxY = Math.max.apply(null, shapeYs);
+        var warnSuffix = collected.invalidCount ? (' • ' + collected.invalidCount + ' invalid') : '';
+        el('assemblyPreviewDims').textContent =
+          (sMaxX - sMinX).toFixed(1) + ' x ' + (sMaxY - sMinY).toFixed(1) + ' mm (' +
+          shapes.length + ' active' + warnSuffix + ')';
+      }
+
+      function serializeProfileSpec(profState, fallbackName, labelPrefix) {
+        var preset = profState.preset || 'rect';
+        var isCustom = preset === 'custom';
+        var usesThickness = preset === 'l_angle' || preset === 'c_channel' || preset === 'baseboard';
+
+        var widthMm = isCustom ? positiveOrFallback(profState.width_mm, 100) : parseStrictNumber(profState.width_mm);
+        var heightMm = isCustom ? positiveOrFallback(profState.height_mm, 200) : parseStrictNumber(profState.height_mm);
+        var thicknessMm = usesThickness ? parseStrictNumber(profState.thickness_mm) : positiveOrFallback(profState.thickness_mm, 10);
+        if (widthMm === null || widthMm <= 0) {
+          throw new Error(labelPrefix + ': width_mm must be > 0.');
+        }
+        if (heightMm === null || heightMm <= 0) {
+          throw new Error(labelPrefix + ': height_mm must be > 0.');
+        }
+        if (thicknessMm === null || thicknessMm <= 0) {
+          throw new Error(labelPrefix + ': thickness_mm must be > 0.');
+        }
+
+        var rotDeg = parseStrictNumber(profState.rotation_deg);
+        var offX = parseStrictNumber(profState.offset_x_mm);
+        var offY = parseStrictNumber(profState.offset_y_mm);
+        var softenDeg = parseStrictNumber(profState.soften_angle_deg);
+        if (rotDeg === null || offX === null || offY === null || softenDeg === null || softenDeg < 0) {
+          throw new Error(labelPrefix + ': numeric profile parameters must be finite.');
+        }
+
+        var out = {
+          profile_name: String(profState.profile_name || fallbackName || 'Profile'),
+          preset: preset,
+          width_mm: widthMm,
+          height_mm: heightMm,
+          thickness_mm: thicknessMm,
+          anchor: String(profState.anchor || 'bottom_center'),
+          offset_x_mm: offX,
+          offset_y_mm: offY,
+          rotation_deg: rotDeg,
+          mirror_x: Boolean(profState.mirror_x),
+          material_name: String(profState.material_name || ''),
+          tag_name: String(profState.tag_name || ''),
+          soften_angle_deg: softenDeg,
+          cap_ends: Boolean(profState.cap_ends)
+        };
+
+        if (isCustom) {
+          var pts = parsePointsText(profState.points_text);
+          if (!pts) {
+            throw new Error(labelPrefix + ': custom points_mm must be a JSON array of at least 3 finite [x, y] pairs.');
+          }
+          out.points_mm = pts;
+        }
+        return out;
+      }
+
+      function collectAndValidateAssemblyPayload() {
+        if (!assemblyState) {
+          throw new Error('Assembly editor is not initialized.');
+        }
+        var soften = parseStrictNumber(assemblyState.soften_angle_deg);
+        if (soften === null || soften < 0 || soften > 180) {
+          throw new Error('Assembly soften_angle_deg must be between 0 and 180.');
+        }
+
+        var profileMembers = [];
+        var i;
+        for (i = 0; i < assemblyState.profile_members.length; i++) {
+          var pm = assemblyState.profile_members[i];
+          var pmLabel = 'Profile "' + (pm.member_name || ('#' + (i + 1))) + '"';
+          var startSetback = parseStrictNumber(pm.start_setback_mm);
+          var endSetback = parseStrictNumber(pm.end_setback_mm);
+          var pLat = parseStrictNumber(pm.lateral_offset_mm);
+          var pVert = parseStrictNumber(pm.vertical_offset_mm);
+          if (startSetback === null || startSetback < 0 || endSetback === null || endSetback < 0) {
+            throw new Error(pmLabel + ': setbacks must be >= 0.');
+          }
+          if (pLat === null || pVert === null) {
+            throw new Error(pmLabel + ': offsets must be finite numbers.');
+          }
+          profileMembers.push({
+            member_name: String(pm.member_name || ''),
+            enabled: Boolean(pm.enabled),
+            profile_spec: serializeProfileSpec(pm.profile_spec, pm.member_name, pmLabel),
+            start_setback_mm: startSetback,
+            end_setback_mm: endSetback,
+            lateral_offset_mm: pLat,
+            vertical_offset_mm: pVert
+          });
+        }
+
+        var componentMembers = [];
+        var componentByName = {};
+        for (i = 0; i < assemblyState.component_members.length; i++) {
+          var cm = assemblyState.component_members[i];
+          var cmName = String(cm.member_name || '');
+          var cmLabel = 'Component "' + (cmName || ('#' + (i + 1))) + '"';
+          if (Object.prototype.hasOwnProperty.call(componentByName, cmName)) {
+            throw new Error('Duplicate component member name: ' + cmName);
+          }
+          componentByName[cmName] = Boolean(cm.enabled);
+
+          var isDef = cm.source_type === 'definition';
+          var isCorners = cm.spacing_mode === 'corners_only';
+          if (isDef && !String(cm.definition_name || '').trim()) {
+            throw new Error(cmLabel + ': select a ComponentDefinition name.');
+          }
+
+          var cw = isDef ? positiveOrFallback(cm.width_mm, 80) : parseStrictNumber(cm.width_mm);
+          var cd = isDef ? positiveOrFallback(cm.depth_mm, 80) : parseStrictNumber(cm.depth_mm);
+          var ch = isDef ? positiveOrFallback(cm.height_mm, 1000) : parseStrictNumber(cm.height_mm);
+          var spacing = isCorners ? positiveOrFallback(cm.spacing_mm, 1500) : parseStrictNumber(cm.spacing_mm);
+          var cLat = parseStrictNumber(cm.lateral_offset_mm);
+          var cVert = parseStrictNumber(cm.vertical_offset_mm);
+          var cRot = parseStrictNumber(cm.rotation_deg);
+
+          if (cw === null || cw <= 0 || cd === null || cd <= 0 || ch === null || ch <= 0) {
+            throw new Error(cmLabel + ': width, depth, and height must be > 0.');
+          }
+          if (spacing === null || spacing <= 0) {
+            throw new Error(cmLabel + ': spacing_mm must be > 0.');
+          }
+          if (cLat === null || cVert === null || cRot === null) {
+            throw new Error(cmLabel + ': offsets and rotation must be finite numbers.');
+          }
+
+          componentMembers.push({
+            member_name: cmName,
+            enabled: Boolean(cm.enabled),
+            source_type: String(cm.source_type || 'parametric_box'),
+            definition_name: String(cm.definition_name || ''),
+            width_mm: cw,
+            depth_mm: cd,
+            height_mm: ch,
+            spacing_mm: spacing,
+            spacing_mode: String(cm.spacing_mode || 'max_spacing'),
+            place_at_start: Boolean(cm.place_at_start),
+            place_at_end: Boolean(cm.place_at_end),
+            place_at_corners: Boolean(cm.place_at_corners),
+            upright_z: Boolean(cm.upright_z),
+            lateral_offset_mm: cLat,
+            vertical_offset_mm: cVert,
+            rotation_deg: cRot,
+            material_name: String(cm.material_name || ''),
+            tag_name: String(cm.tag_name || '')
+          });
+        }
+
+        var spanMembers = [];
+        for (i = 0; i < assemblyState.span_members.length; i++) {
+          var sm = assemblyState.span_members[i];
+          var smLabel = 'Span "' + (sm.member_name || ('#' + (i + 1))) + '"';
+          var isCustomSpan = sm.span_type === 'custom_profile';
+          var sw = isCustomSpan ? positiveOrFallback(sm.width_mm, 20) : parseStrictNumber(sm.width_mm);
+          var sh = isCustomSpan ? positiveOrFallback(sm.height_mm, 800) : parseStrictNumber(sm.height_mm);
+          var gap = parseStrictNumber(sm.clear_gap_mm);
+          var sVert = parseStrictNumber(sm.vertical_offset_mm);
+          var sLat = parseStrictNumber(sm.lateral_offset_mm);
+
+          if (sw === null || sw <= 0 || sh === null || sh <= 0) {
+            throw new Error(smLabel + ': width_mm and height_mm must be > 0.');
+          }
+          if (gap === null || gap < 0) {
+            throw new Error(smLabel + ': clear_gap_mm must be >= 0.');
+          }
+          if (sVert === null || sLat === null) {
+            throw new Error(smLabel + ': offsets must be finite numbers.');
+          }
+
+          var srcComp = String(sm.source_component_member || '');
+          if (srcComp) {
+            if (!Object.prototype.hasOwnProperty.call(componentByName, srcComp)) {
+              throw new Error(smLabel + ': references unknown component "' + srcComp + '".');
+            }
+            if (sm.enabled && !componentByName[srcComp]) {
+              throw new Error(smLabel + ': references disabled component "' + srcComp + '".');
+            }
+          }
+
+          spanMembers.push({
+            member_name: String(sm.member_name || ''),
+            enabled: Boolean(sm.enabled),
+            span_type: String(sm.span_type || 'panel'),
+            source_component_member: srcComp,
+            profile_spec: isCustomSpan ? serializeProfileSpec(sm.profile_spec, sm.member_name, smLabel) : null,
+            width_mm: sw,
+            height_mm: sh,
+            clear_gap_mm: gap,
+            vertical_offset_mm: sVert,
+            lateral_offset_mm: sLat,
+            stepped_horizontal: Boolean(sm.stepped_horizontal),
+            material_name: String(sm.material_name || ''),
+            tag_name: String(sm.tag_name || '')
+          });
+        }
+
+        var enabledTotal = 0;
+        for (i = 0; i < profileMembers.length; i++) { if (profileMembers[i].enabled) { enabledTotal++; } }
+        for (i = 0; i < componentMembers.length; i++) { if (componentMembers[i].enabled) { enabledTotal++; } }
+        for (i = 0; i < spanMembers.length; i++) { if (spanMembers[i].enabled) { enabledTotal++; } }
+        if (enabledTotal === 0) {
+          throw new Error('Assembly must contain at least one enabled member.');
+        }
+
+        return {
+          assembly_name: String(assemblyState.assembly_name || ''),
+          profile_members: profileMembers,
+          component_members: componentMembers,
+          span_members: spanMembers,
+          material_name: String(assemblyState.material_name || ''),
+          tag_name: String(assemblyState.tag_name || ''),
+          soften_angle_deg: soften
+        };
+      }
+
+      // ------------------------------------------------------------------
+      // Shared Selection, Mode Switcher & Ruby Bridge Handlers
+      // ------------------------------------------------------------------
+      function updateSelectionState(selection) {
+        if (!selection) {
+          return;
+        }
+        selectionState = selection;
+        if (Array.isArray(selection.available_definitions)) {
+          availableDefinitions = selection.available_definitions.slice();
+          syncAllDefinitionSelects();
+        }
+        setStatusBadge(el('selectionStatus'), selection.message, selection.valid ? 'ok' : 'err');
+
+        var selAsm = selection.selected_assembly;
+        if (selAsm) {
+          setStatusBadge(el('assemblySelectionStatus'), selAsm.message, selAsm.valid ? 'ok' : 'err');
+        } else {
+          setStatusBadge(el('assemblySelectionStatus'), 'No assembly group selected.', 'warn');
+        }
+        updateActionButtons();
+      }
+
+      function switchMode(mode) {
+        activeMode = mode === 'assembly' ? 'assembly' : 'single';
+        var isAssembly = activeMode === 'assembly';
+        el('tabSingleProfile').classList.toggle('active', !isAssembly);
+        el('tabSingleProfile').setAttribute('aria-selected', String(!isAssembly));
+        el('tabAssembly').classList.toggle('active', isAssembly);
+        el('tabAssembly').setAttribute('aria-selected', String(isAssembly));
+        el('singleProfilePanel').classList.toggle('hidden', isAssembly);
+        el('assemblyPanel').classList.toggle('hidden', !isAssembly);
+        el('assemblySelectionRow').classList.toggle('hidden', !isAssembly);
+        if (isAssembly) {
+          renderAssemblyPreview();
+        } else {
+          renderPreview();
+        }
+      }
+
+      function triggerAssemblyAction(callbackName) {
+        if (!isReady || isBuilding) {
+          return;
+        }
+        var payload;
+        try {
+          payload = collectAndValidateAssemblyPayload();
+        } catch (err) {
+          setStatusBadge(el('assemblyStatus'), err.message, 'err');
+          return;
+        }
+
+        isBuilding = true;
+        updateActionButtons();
+        if (!callRuby(callbackName, JSON.stringify(payload))) {
+          isBuilding = false;
+          updateActionButtons();
+          setStatusBadge(el('assemblyStatus'), 'SketchUp bridge unavailable.', 'err');
+        }
+      }
+
       window.ProfileAssemblyUI = {
         onInit: function (data) {
           var firstInit = !isReady;
           isReady = true;
+          if (data && data.assembly_presets) {
+            cachedAssemblyPresets = data.assembly_presets;
+          }
+          if (data && data.member_defaults) {
+            cachedMemberDefaults = data.member_defaults;
+          }
+          if (data && Array.isArray(data.available_definitions)) {
+            availableDefinitions = data.available_definitions.slice();
+          }
           if (firstInit) {
             if (data && data.defaults) {
               populateDefaults(data.defaults);
             }
-            if (data && data.selection) {
-              updateSelectionBadge(data.selection);
+            if (data && data.assembly_defaults) {
+              setAssemblyState(data.assembly_defaults);
+            } else if (!assemblyState) {
+              setAssemblyState(createFallbackPresetSimpleRailing());
             }
-          } else if (data && data.selection) {
-            updateSelectionBadge(data.selection);
+            if (data && data.selection) {
+              updateSelectionState(data.selection);
+            }
+          } else {
+            syncAllDefinitionSelects();
+            if (data && data.selection) {
+              updateSelectionState(data.selection);
+            }
           }
-          updateBuildButton();
+          updateActionButtons();
         },
         onSelectionInfo: function (selection) {
-          updateSelectionBadge(selection);
+          updateSelectionState(selection);
         },
         onBuildResult: function (result) {
           isBuilding = false;
-          updateBuildButton();
+          updateActionButtons();
           if (result && result.selection) {
-            updateSelectionBadge(result.selection);
+            updateSelectionState(result.selection);
           }
           if (!result) {
             return;
           }
-          setStatusBadge(el('buildStatus'), result.message, result.ok ? 'ok' : 'err');
+          if (result.mode === 'assembly') {
+            setStatusBadge(el('assemblyStatus'), result.message, result.ok ? 'ok' : 'err');
+          } else {
+            setStatusBadge(el('buildStatus'), result.message, result.ok ? 'ok' : 'err');
+          }
+        },
+        onAssemblyPreset: function (data) {
+          if (!data) {
+            return;
+          }
+          if (data.ok && data.assembly) {
+            if (data.preset_name && el('asmPreset')) {
+              el('asmPreset').value = data.preset_name;
+            }
+            setAssemblyState(data.assembly);
+            setStatusBadge(el('assemblyStatus'), data.message || 'Preset loaded.', 'ok');
+          } else {
+            setStatusBadge(el('assemblyStatus'), data.message || 'Failed to load preset.', 'err');
+          }
+        },
+        onAssemblyLoaded: function (data) {
+          if (data && data.selection) {
+            updateSelectionState(data.selection);
+          }
+          if (!data) {
+            return;
+          }
+          if (data.ok && data.assembly) {
+            setAssemblyState(data.assembly);
+            setStatusBadge(el('assemblyStatus'), data.message || 'Assembly loaded from selection.', 'ok');
+          } else {
+            setStatusBadge(el('assemblyStatus'), data.message || 'Could not load selected assembly.', 'err');
+          }
         }
       };
 
       document.addEventListener('DOMContentLoaded', function () {
         isReady = false;
         isBuilding = false;
-        updateBuildButton();
+        updateActionButtons();
+
+        el('tabSingleProfile').addEventListener('click', function () { switchMode('single'); });
+        el('tabAssembly').addEventListener('click', function () { switchMode('assembly'); });
         el('preset').addEventListener('change', syncPresetControls);
 
-        var inputs = el('profileForm').querySelectorAll('input, select, textarea');
-        for (var i = 0; i < inputs.length; i++) {
-          inputs[i].addEventListener('input', renderPreview);
-          inputs[i].addEventListener('change', renderPreview);
+        var profileInputs = el('profileForm').querySelectorAll('input, select, textarea');
+        for (var i = 0; i < profileInputs.length; i++) {
+          profileInputs[i].addEventListener('input', renderPreview);
+          profileInputs[i].addEventListener('change', renderPreview);
         }
 
         el('refreshBtn').addEventListener('click', function () {
@@ -743,16 +2564,89 @@
             return;
           }
           isBuilding = true;
-          updateBuildButton();
+          updateActionButtons();
           if (!callRuby('build_profile', JSON.stringify(payload))) {
             isBuilding = false;
-            updateBuildButton();
+            updateActionButtons();
             setStatusBadge(el('buildStatus'), 'SketchUp bridge unavailable.', 'err');
           }
         });
 
+        function applyPresetSelection() {
+          var presetKey = el('asmPreset').value;
+          if (!callRuby('load_assembly_preset', presetKey)) {
+            var localPreset = cachedAssemblyPresets[presetKey] || createFallbackPresetSimpleRailing();
+            setAssemblyState(localPreset);
+          }
+        }
+
+        el('asmPreset').addEventListener('change', applyPresetSelection);
+        el('reloadPresetBtn').addEventListener('click', applyPresetSelection);
+
+        el('asm_name').addEventListener('input', function () {
+          if (assemblyState) { assemblyState.assembly_name = el('asm_name').value; }
+        });
+        el('asm_material_name').addEventListener('input', function () {
+          if (assemblyState) { assemblyState.material_name = el('asm_material_name').value; }
+        });
+        el('asm_tag_name').addEventListener('input', function () {
+          if (assemblyState) { assemblyState.tag_name = el('asm_tag_name').value; }
+        });
+        el('asm_soften_angle_deg').addEventListener('input', function () {
+          if (assemblyState) { assemblyState.soften_angle_deg = el('asm_soften_angle_deg').value; }
+        });
+
+        el('addProfileMemberBtn').addEventListener('click', function () {
+          if (!assemblyState) { return; }
+          var def = cloneData(cachedMemberDefaults.profile || FALLBACK_MEMBER_DEFAULTS.profile);
+          def.member_name = 'Profile ' + (assemblyState.profile_members.length + 1);
+          assemblyState.profile_members.push(normalizeProfileMemberState(def));
+          renderProfileMembers();
+          renderAssemblyPreview();
+        });
+
+        el('addComponentMemberBtn').addEventListener('click', function () {
+          if (!assemblyState) { return; }
+          var def = cloneData(cachedMemberDefaults.component || FALLBACK_MEMBER_DEFAULTS.component);
+          def.member_name = 'Component ' + (assemblyState.component_members.length + 1);
+          assemblyState.component_members.push(normalizeComponentMemberState(def));
+          renderComponentMembers();
+          syncSpanSourceSelectors();
+          renderAssemblyPreview();
+        });
+
+        el('addSpanMemberBtn').addEventListener('click', function () {
+          if (!assemblyState) { return; }
+          var def = cloneData(cachedMemberDefaults.span || FALLBACK_MEMBER_DEFAULTS.span);
+          def.member_name = 'Span ' + (assemblyState.span_members.length + 1);
+          if (assemblyState.component_members.length > 0) {
+            def.source_component_member = assemblyState.component_members[0].member_name;
+          }
+          assemblyState.span_members.push(normalizeSpanMemberState(def));
+          renderSpanMembers();
+          renderAssemblyPreview();
+        });
+
+        el('loadSelectedAsmBtn').addEventListener('click', function () {
+          if (!isReady || isBuilding) {
+            return;
+          }
+          if (!callRuby('load_selected_assembly')) {
+            setStatusBadge(el('assemblyStatus'), 'SketchUp bridge unavailable.', 'err');
+          }
+        });
+
+        el('buildAsmBtn').addEventListener('click', function () {
+          triggerAssemblyAction('build_assembly');
+        });
+
+        el('updateAsmBtn').addEventListener('click', function () {
+          triggerAssemblyAction('update_assembly');
+        });
+
         syncPresetControls();
         if (!callRuby('ready')) {
+          setAssemblyState(createFallbackPresetSimpleRailing());
           setStatusBadge(el('selectionStatus'), 'Preview mode (outside SketchUp).', 'warn');
         }
       });
