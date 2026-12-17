@@ -19,6 +19,7 @@ module DevName
         $LOAD_PATH.unshift(ROOT_PARENT) unless $LOAD_PATH.include?(ROOT_PARENT)
         [
           'core/schema/profile_spec.rb',
+          'core/schema/assembly_spec.rb',
           'core/schema/attribute_store.rb',
           'core/geometry/path_extractor.rb',
           'core/geometry/miter_sweep.rb',
@@ -39,7 +40,8 @@ module DevName
           path_extractor: test_path_extractor(model, initial_entities, initial_defs),
           miter_sweep: test_miter_sweep(model, initial_entities, initial_defs),
           builder: test_builder(model, initial_entities, initial_defs),
-          dialog_controller: test_dialog_controller(model, initial_entities, initial_defs)
+          dialog_controller: test_dialog_controller(model, initial_entities, initial_defs),
+          assembly_schema: test_assembly_schema(model, initial_entities, initial_defs)
         }
         results[:all_passed] = results.values.all? { |section| section[:passed] }
         results
@@ -307,6 +309,62 @@ module DevName
         raise 'Dialog cleanup undo failed' unless after_entities == initial_entities && after_defs == initial_defs
 
         { passed: true, undo_clean: true, entities: after_entities, definitions: after_defs }
+      end
+
+      def test_assembly_schema(model, initial_entities, initial_defs)
+        asm_cls = DevName::ProfileAssembly::Core::Schema::AssemblySpec
+        prof_cls = DevName::ProfileAssembly::Core::Schema::ProfileSpec
+        store = DevName::ProfileAssembly::Core::Schema::AttributeStore
+
+        pts = [
+          Geom::Point3d.new(0, 0, 0),
+          Geom::Point3d.new(1500.mm, 0, 0),
+          Geom::Point3d.new(1500.mm, 1200.mm, 300.mm)
+        ]
+
+        test_container = nil
+        model.start_operation('Profile Assembly: Smoke M2-T1 Schema', true)
+        begin
+          test_container = model.active_entities.add_group
+          presets_ok = %w[simple_railing fence_panel curb_guardrail].all? do |preset_name|
+            spec = asm_cls.preset(preset_name)
+            grp = test_container.entities.add_group
+            store.save_assembly(grp, spec, pts, closed: false)
+            loaded = store.load_assembly(grp)
+            any_loaded = store.load_any(grp)
+            store.assembly_group?(grp) &&
+              !store.profile_assembly?(grp) &&
+              loaded &&
+              loaded[:schema_version] == '2.0' &&
+              loaded[:kind] == 'assembly' &&
+              loaded[:assembly_spec].to_h == spec.to_h &&
+              any_loaded &&
+              any_loaded[:assembly_spec].to_h == spec.to_h
+          end
+          raise 'AssemblySpec preset round-trip in SketchUp failed' unless presets_ok
+
+          corrupt_grp = test_container.entities.add_group
+          store.save_assembly(corrupt_grp, asm_cls.preset('simple_railing'), pts, closed: false)
+          corrupt_grp.attribute_dictionary(store::DICTIONARY_NAME)['assembly_json'] = '{bad_json'
+          raise 'Corrupt assembly_json did not return nil' unless store.load_assembly(corrupt_grp).nil? && store.load_any(corrupt_grp).nil?
+
+          store.save_assembly(corrupt_grp, asm_cls.preset('simple_railing'), pts, closed: false)
+          corrupt_grp.attribute_dictionary(store::DICTIONARY_NAME)['path_points_mm'] = JSON.generate([[0, 0, 0], [0.01, 0, 0]])
+          raise 'Too-close v2 path points did not return nil' unless store.load_assembly(corrupt_grp).nil?
+
+          v1_grp = test_container.entities.add_group
+          store.save(v1_grp, prof_cls.new, pts, closed: false)
+          v1_any = store.load_any(v1_grp)
+          raise 'load_any failed to distinguish v1.0 group' unless store.profile_assembly?(v1_grp) && !store.assembly_group?(v1_grp) && store.load_assembly(v1_grp).nil? && v1_any && v1_any[:schema_version] == '1.0'
+
+          model.commit_operation
+        rescue StandardError
+          model.abort_operation
+          raise
+        end
+
+        undo = verify_undo!(model, test_container, initial_entities, initial_defs, 'AssemblySchema')
+        { passed: true, presets_verified: 3, undo: undo }
       end
     end
   end

@@ -11,3 +11,6 @@
 
 4. **Kualifikasi `::UI` dan `$LOAD_PATH` saat memuat `main.rb`**:
    Di dalam `module DevName::ProfileAssembly`, selalu gunakan `::UI` (root SketchUp `UI`) untuk `::UI::Command`, `::UI::Toolbar`, `::UI.menu`, dan `::UI.messagebox` agar tidak tertimpa ketika `DevName::ProfileAssembly::UI` didefinisikan. Selain itu, ketika me-reload modul di luar Extension Manager (mis. via MCP/Console), pastikan folder `src/` ada di `$LOAD_PATH` sebelum `Sketchup.require 'dev_profile_assembly/...'`.
+
+5. **Unit test lintas-OS untuk Ruby `tests/unit/*_test.rb`**:
+   Di Windows, flag CLI `-Ilib:src:tests` dipisahkan titik koma (`;`), sedangkan CI Linux memakai `:`. Menambahkan `File.expand_path('../../src', __dir__)` ke `$LOAD_PATH` di dalam file test menjaga `tests/unit/*_test.rb` berjalan konsisten baik di Windows lokal maupun GitHub Actions Linux.

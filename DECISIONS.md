@@ -19,3 +19,7 @@
 ## 5. `UI::DialogController` Singleton, Preview SVG DOM & Ikon PDF Biner
 - **Keputusan**: `UI::DialogController` mengelola satu instance `::UI::HtmlDialog` dengan guard `@ready`/`@building` dan allowlist `ALLOWED_HANDLERS`; `dialog.html` bekerja 100% offline dengan DOM SVG Y-down dan `textContent`; ikon `profile_assembly.pdf` dilindungi dengan `.gitattributes` (`*.pdf binary`).
 - **Alasan**: Mencegah callback hilang setelah jendela ditutup, mencegah double-submit atau XSS di DOM, serta menjaga offset `xref` PDF macOS agar tidak rusak oleh konversi CRLF Git di Windows.
+
+## 6. Skema Multi-Member v2.0 (`AssemblySpec`) & Coexistence `AttributeStore`
+- **Keputusan**: Menambahkan `AssemblySpec` (`ProfileMemberSpec`, `ComponentMemberSpec`, `SpanMemberSpec`, dengan 3 preset bawaan `simple_railing`, `fence_panel`, `curb_guardrail`) memakai `AssemblySpec::Coercion` ketat (tolak key tak dikenal/duplikat, boolean non-eksplisit, angka non-finite, UTF-8/JSON escape rusak, serta referensi `source_component_member` mati), dan memperluas `AttributeStore` dengan `SCHEMA_VERSION_V2 = '2.0'` (`kind: 'assembly'`, pengecekan jarak titik presisi mikrometer `V2_COORD_SCALE` + toleransi `0.03 mm`, serta `load_any`) tanpa mengubah kontrak `'1.0'` milik M1.
+- **Alasan**: Menjaga data M1 tetap 100% dapat dibaca berdampingan dengan assembly M2, mencegah korupsi data saat round-trip JSON, dan memastikan kegagalan baca pada metadata korup mengembalikan `nil` secara aman.

@@ -235,3 +235,38 @@ Antarmuka `UI::HtmlDialog` single-instance.
    - Reload plugin di SketchUp Desktop via `eval_ruby`.
    - Uji **2D open L-path**, **3D rising ramp/stair path**, dan **closed rectangular loop**.
    - Verifikasi `group.valid?`, jumlah face > 0, `AttributeStore.load(group)` mengembalikan parameter JSON yang akurat, dan **1x `Sketchup.undo`** menghapus grup hasil build secara bersih.
+
+---
+
+## 6. Milestone 2: Multi-Member Parametric Assembly
+
+### 6.1 Overview & Goal
+**Milestone 2 (Multi-Member Parametric Assembly)** memperluas plugin agar mampu membangun assembly parametrik multi-anggota (profil menerus, komponen/tiang berulang, dan bentang antar-tiang) di dalam **satu root `Sketchup::Group`** yang atomik terhadap **1x `Sketchup.undo`**, sambil menjaga kompatibilitas mundur penuh 100% terhadap seluruh API dan data Milestone 1 (`v1.0`).
+
+### 6.2 Tambahan Arsitektur Direktori & Modul
+- `src/dev_profile_assembly/core/schema/assembly_spec.rb`: `Core::Schema::ProfileMemberSpec`, `Core::Schema::ComponentMemberSpec`, `Core::Schema::SpanMemberSpec`, `Core::Schema::AssemblySpec`.
+- `src/dev_profile_assembly/core/schema/attribute_store.rb`: Perluasan persistensi v2.0 (`SCHEMA_VERSION_V2 = '2.0'`) berdampingan dengan v1.0 (`SCHEMA_VERSION = '1.0'`).
+- `src/dev_profile_assembly/core/geometry/path_sampler.rb`: `Core::Geometry::PathSampler` untuk pemangkasan setback panjang busur, generasi stasiun penempatan, transformasi `Geom::Transformation.axes` Z-up (`upright_z` vs sloped), dan interval bentang.
+- `src/dev_profile_assembly/core/geometry/miter_sweep.rb`: Penambahan `.build_into(target_entities, model, path_data, profile_spec, save_metadata: false)` tanpa mengubah kontrak `.build`.
+- `src/dev_profile_assembly/core/geometry/component_placer.rb`: `Core::Geometry::ComponentPlacer` untuk penempatan `ComponentInstance` dari definisi model atau generator tiang parametrik (`parametric_box`, `parametric_cylinder`) ke `target_entities`.
+- `src/dev_profile_assembly/core/geometry/span_builder.rb`: `Core::Geometry::SpanBuilder` untuk membangun panel/bentang miring atau bertingkat antar-stasiun ke `target_entities`.
+- `src/dev_profile_assembly/core/assembly_builder.rb`: `Core::AssemblyBuilder` (`build_from_selection`, `build_from_edges`, `rebuild_group`) sebagai pemilik tunggal transaksi undo terluar (`model.start_operation('Profile Assembly: Build Assembly', true)`).
+- `src/dev_profile_assembly/ui/dialog_controller.rb` & `dialog.html`: Perluasan UI dengan switcher mode `Single Profile` / `Assembly`, editor daftar anggota & preset assembly, pratinjau SVG gabungan multi-profil, serta aksi Build/Update Assembly.
+
+### 6.3 Kontrak Skema Milestone 2
+- **`AssemblySpec`**:
+  - `assembly_name` (`String`, default `'Simple Railing'`)
+  - `profile_members` (`Array<ProfileMemberSpec>`)
+  - `component_members` (`Array<ComponentMemberSpec>`)
+  - `span_members` (`Array<SpanMemberSpec>`)
+  - `material_name` (`String`, default `''`)
+  - `tag_name` (`String`, default `''`)
+  - `soften_angle_deg` (`Float`, default `20.0`)
+  - Minimal memiliki 1 anggota aktif (`enabled == true`) lintas ketiga koleksi.
+  - Preset bawaan via `AssemblySpec.preset(name)`: `'simple_railing'`, `'fence_panel'`, `'curb_guardrail'`.
+- **`ProfileMemberSpec`**: `member_name`, `enabled`, `profile_spec` (`ProfileSpec`), `start_setback_mm`, `end_setback_mm`, `lateral_offset_mm`, `vertical_offset_mm`.
+- **`ComponentMemberSpec`**: `member_name`, `enabled`, `source_type` (`'parametric_box'`, `'parametric_cylinder'`, `'definition'`), `definition_name`, `width_mm`, `depth_mm`, `height_mm`, `spacing_mm`, `spacing_mode` (`'max_spacing'`, `'fixed_spacing'`, `'corners_only'`), `place_at_start`, `place_at_end`, `place_at_corners`, `upright_z`, `lateral_offset_mm`, `vertical_offset_mm`, `rotation_deg`, `material_name`, `tag_name`.
+- **`SpanMemberSpec`**: `member_name`, `enabled`, `span_type` (`'panel'`, `'picket_rail'`, `'custom_profile'`), `source_component_member`, `profile_spec` (opsional/`nil`), `width_mm`, `height_mm`, `clear_gap_mm`, `vertical_offset_mm`, `lateral_offset_mm`, `stepped_horizontal`, `material_name`, `tag_name`. Jika `source_component_member` tidak kosong, wajib merujuk ke `ComponentMemberSpec#member_name` yang ada di `AssemblySpec` yang sama.
+- **`AttributeStore` v2.0**:
+  - Menyimpan `'schema_version' => '2.0'`, `'kind' => 'assembly'`, `'assembly_json'`, `'path_points_mm'`, `'closed'`.
+  - Seluruh metode v1.0 (`save`, `load`, `profile_assembly?`) tetap dipertahankan tanpa perubahan perilaku; ditambah `save_assembly`, `load_assembly`, `assembly_group?`, dan `load_any`.
