@@ -744,6 +744,13 @@
 
       var isReady = false;
       var isBuilding = false;
+      var pendingLoadAssembly = false;
+      var pendingLoadPreset = false;
+      var editorLoadSeq = 0;
+      var activeLoadAssemblySeq = 0;
+      var activeLoadPresetSeq = 0;
+      var loadedTargetEntityId = null;
+      var loadedTargetModelId = null;
       var activeMode = 'single';
       var selectionState = {
         valid: false,
@@ -804,14 +811,19 @@
 
       function callRuby(callbackName, arg) {
         if (!window.sketchup || typeof window.sketchup[callbackName] !== 'function') {
-          return false;
+          return { ok: false, reason: 'unavailable', error: 'SketchUp bridge unavailable.' };
         }
-        if (arguments.length > 1) {
-          window.sketchup[callbackName](arg);
-        } else {
-          window.sketchup[callbackName]();
+        try {
+          if (arguments.length > 1) {
+            window.sketchup[callbackName](arg);
+          } else {
+            window.sketchup[callbackName]();
+          }
+          return { ok: true, reason: null, error: null };
+        } catch (err) {
+          var detail = err && err.message ? err.message : String(err || 'Unknown bridge error');
+          return { ok: false, reason: 'exception', error: 'SketchUp bridge error: ' + detail };
         }
-        return true;
       }
 
       function createSvgNode(tag, attrs) {
@@ -835,11 +847,32 @@
         );
       }
 
+      function isBusy() {
+        return isBuilding || pendingLoadAssembly || pendingLoadPreset;
+      }
+
+      function hasMatchingLoadedTarget() {
+        if (!hasValidSelectedAssembly() || loadedTargetEntityId === null) {
+          return false;
+        }
+        var selAsm = selectionState.selected_assembly;
+        if (selAsm.entity_id !== loadedTargetEntityId) {
+          return false;
+        }
+        if (loadedTargetModelId !== null && selAsm.model_id != null && selAsm.model_id !== loadedTargetModelId) {
+          return false;
+        }
+        return true;
+      }
+
       function updateActionButtons() {
-        el('buildBtn').disabled = !isReady || isBuilding;
-        el('buildAsmBtn').disabled = !isReady || isBuilding || !hasValidEdgePath();
-        el('updateAsmBtn').disabled = !isReady || isBuilding || !hasValidSelectedAssembly();
-        el('loadSelectedAsmBtn').disabled = !isReady || isBuilding || !hasValidSelectedAssembly();
+        var busy = isBusy();
+        el('buildBtn').disabled = !isReady || busy;
+        el('buildAsmBtn').disabled = !isReady || busy || !hasValidEdgePath();
+        el('updateAsmBtn').disabled = !isReady || busy || !hasMatchingLoadedTarget();
+        el('loadSelectedAsmBtn').disabled = !isReady || busy || !hasValidSelectedAssembly();
+        el('reloadPresetBtn').disabled = busy;
+        el('asmPreset').disabled = busy;
       }
 
       // ------------------------------------------------------------------
@@ -1249,13 +1282,17 @@
         var spanType = src.span_type || def.span_type;
         var profileSpec = src.profile_spec ?
           normalizeProfileState(src.profile_spec, src.member_name || def.member_name) :
-          (spanType === 'custom_profile' ? normalizeProfileState({ width_mm: 50, height_mm: 40 }, src.member_name || 'Span Profile') : null);
+          null;
+        var draftProfileSpec = profileSpec ?
+          cloneData(profileSpec) :
+          normalizeProfileState({ width_mm: 50, height_mm: 40 }, src.member_name || 'Span Profile');
         return {
           member_name: src.member_name != null ? String(src.member_name) : def.member_name,
           enabled: src.enabled !== false,
           span_type: spanType,
           source_component_member: src.source_component_member != null ? String(src.source_component_member) : '',
           profile_spec: profileSpec,
+          draft_profile_spec: draftProfileSpec,
           width_mm: src.width_mm != null ? String(src.width_mm) : String(def.width_mm),
           height_mm: src.height_mm != null ? String(src.height_mm) : String(def.height_mm),
           clear_gap_mm: src.clear_gap_mm != null ? String(src.clear_gap_mm) : String(def.clear_gap_mm),
@@ -1351,16 +1388,16 @@
         emptyOpt.textContent = availableDefinitions.length ? '(Select definition)' : '(No component definitions)';
         selectEl.appendChild(emptyOpt);
 
-        var seen = {};
+        var seen = new Set();
         for (var i = 0; i < availableDefinitions.length; i++) {
           var defName = availableDefinitions[i];
-          seen[defName] = true;
+          seen.add(defName);
           var opt = document.createElement('option');
           opt.value = defName;
           opt.textContent = defName;
           selectEl.appendChild(opt);
         }
-        if (selectedName && !seen[selectedName]) {
+        if (selectedName && !seen.has(selectedName)) {
           var missingOpt = document.createElement('option');
           missingOpt.value = selectedName;
           missingOpt.textContent = selectedName + ' (not in model)';
@@ -1388,20 +1425,20 @@
         segOpt.textContent = '(Path Segments)';
         selectEl.appendChild(segOpt);
 
-        var seen = {};
+        var seen = new Set();
         var comps = assemblyState ? assemblyState.component_members : [];
         for (var i = 0; i < comps.length; i++) {
           var cname = comps[i].member_name;
-          if (!cname || seen[cname]) {
+          if (!cname || seen.has(cname)) {
             continue;
           }
-          seen[cname] = true;
+          seen.add(cname);
           var opt = document.createElement('option');
           opt.value = cname;
           opt.textContent = cname;
           selectEl.appendChild(opt);
         }
-        if (selectedName && !seen[selectedName]) {
+        if (selectedName && !seen.has(selectedName)) {
           var customOpt = document.createElement('option');
           customOpt.value = selectedName;
           customOpt.textContent = selectedName + ' (missing)';
@@ -1818,10 +1855,15 @@
             customTitle.className = 'sub-box-title';
             customTitle.textContent = 'Custom Span Profile';
             customBox.appendChild(customTitle);
-            if (!member.profile_spec) {
-              member.profile_spec = normalizeProfileState({ width_mm: 50, height_mm: 40 }, member.member_name);
+            if (!member.draft_profile_spec) {
+              member.draft_profile_spec = member.profile_spec ?
+                cloneData(member.profile_spec) :
+                normalizeProfileState({ width_mm: 50, height_mm: 40 }, member.member_name);
             }
-            customBox.appendChild(buildProfileEditorBlock(member.profile_spec, renderAssemblyPreview));
+            customBox.appendChild(buildProfileEditorBlock(member.draft_profile_spec, function () {
+              member.profile_spec = member.draft_profile_spec;
+              renderAssemblyPreview();
+            }));
             card.appendChild(customBox);
 
             function syncSpanControls() {
@@ -1833,8 +1875,10 @@
 
             typeSel.addEventListener('change', function () {
               member.span_type = typeSel.value;
-              if (member.span_type === 'custom_profile' && !member.profile_spec) {
-                member.profile_spec = normalizeProfileState({ width_mm: 50, height_mm: 40 }, member.member_name);
+              if (member.span_type === 'custom_profile' && !member.draft_profile_spec) {
+                member.draft_profile_spec = member.profile_spec ?
+                  cloneData(member.profile_spec) :
+                  normalizeProfileState({ width_mm: 50, height_mm: 40 }, member.member_name);
               }
               syncSpanControls();
               renderAssemblyPreview();
@@ -1941,14 +1985,39 @@
             continue;
           }
           var rad = (cRot * Math.PI) / 180.0;
-          var effW = Math.abs(cw * Math.cos(rad)) + Math.abs(cd * Math.sin(rad));
-          var halfW = Math.max(effW * 0.5, 0.5);
+          var minCompX;
+          var maxCompX;
+          if (cm.source_type === 'parametric_cylinder') {
+            var rxCyl = cw * 0.5;
+            var ryCyl = cd * 0.5;
+            var cosR = Math.cos(rad);
+            var sinR = Math.sin(rad);
+            minCompX = Infinity;
+            maxCompX = -Infinity;
+            for (var k = 0; k < 24; k++) {
+              var theta = (2.0 * Math.PI * k) / 24;
+              var px = rxCyl * Math.cos(theta);
+              var py = ryCyl * Math.sin(theta);
+              var xRot = px * cosR - py * sinR;
+              if (xRot < minCompX) { minCompX = xRot; }
+              if (xRot > maxCompX) { maxCompX = xRot; }
+            }
+            if ((maxCompX - minCompX) < 1.0) {
+              minCompX = -0.5;
+              maxCompX = 0.5;
+            }
+          } else {
+            var effW = Math.abs(cw * Math.cos(rad)) + Math.abs(cd * Math.sin(rad));
+            var halfW = Math.max(effW * 0.5, 0.5);
+            minCompX = -halfW;
+            maxCompX = halfW;
+          }
           shapes.push({
             kind: 'component',
             sourceType: cm.source_type,
             label: cm.member_name || 'Component',
-            minX: cLat - halfW,
-            maxX: cLat + halfW,
+            minX: cLat + minCompX,
+            maxX: cLat + maxCompX,
             minY: cVert,
             maxY: cVert + ch,
             centerX: cLat
@@ -1967,7 +2036,7 @@
             continue;
           }
           if (sm.span_type === 'custom_profile') {
-            var spPoly = profilePolygonForPreview(sm.profile_spec, sLat, sVert);
+            var spPoly = profilePolygonForPreview(sm.profile_spec || sm.draft_profile_spec, sLat, sVert);
             if (!spPoly) {
               invalidCount++;
               continue;
@@ -2265,15 +2334,15 @@
         }
 
         var componentMembers = [];
-        var componentByName = {};
+        var componentByName = new Map();
         for (i = 0; i < assemblyState.component_members.length; i++) {
           var cm = assemblyState.component_members[i];
           var cmName = String(cm.member_name || '');
           var cmLabel = 'Component "' + (cmName || ('#' + (i + 1))) + '"';
-          if (Object.prototype.hasOwnProperty.call(componentByName, cmName)) {
+          if (componentByName.has(cmName)) {
             throw new Error('Duplicate component member name: ' + cmName);
           }
-          componentByName[cmName] = Boolean(cm.enabled);
+          componentByName.set(cmName, Boolean(cm.enabled));
 
           var isDef = cm.source_type === 'definition';
           var isCorners = cm.spacing_mode === 'corners_only';
@@ -2344,12 +2413,19 @@
 
           var srcComp = String(sm.source_component_member || '');
           if (srcComp) {
-            if (!Object.prototype.hasOwnProperty.call(componentByName, srcComp)) {
+            if (!componentByName.has(srcComp)) {
               throw new Error(smLabel + ': references unknown component "' + srcComp + '".');
             }
-            if (sm.enabled && !componentByName[srcComp]) {
+            if (sm.enabled && !componentByName.get(srcComp)) {
               throw new Error(smLabel + ': references disabled component "' + srcComp + '".');
             }
+          }
+
+          var spanProfilePayload = null;
+          if (isCustomSpan) {
+            spanProfilePayload = serializeProfileSpec(sm.profile_spec || sm.draft_profile_spec, sm.member_name, smLabel);
+          } else if (sm.profile_spec) {
+            spanProfilePayload = serializeProfileSpec(sm.profile_spec, sm.member_name, smLabel);
           }
 
           spanMembers.push({
@@ -2357,7 +2433,7 @@
             enabled: Boolean(sm.enabled),
             span_type: String(sm.span_type || 'panel'),
             source_component_member: srcComp,
-            profile_spec: isCustomSpan ? serializeProfileSpec(sm.profile_spec, sm.member_name, smLabel) : null,
+            profile_spec: spanProfilePayload,
             width_mm: sw,
             height_mm: sh,
             clear_gap_mm: gap,
@@ -2404,7 +2480,23 @@
 
         var selAsm = selection.selected_assembly;
         if (selAsm) {
-          setStatusBadge(el('assemblySelectionStatus'), selAsm.message, selAsm.valid ? 'ok' : 'err');
+          if (selAsm.valid) {
+            if (hasMatchingLoadedTarget()) {
+              setStatusBadge(
+                el('assemblySelectionStatus'),
+                selAsm.message + ' (Loaded - ready to update)',
+                'ok'
+              );
+            } else {
+              setStatusBadge(
+                el('assemblySelectionStatus'),
+                selAsm.message + ' - Click "Load Selected Assembly" to enable Update.',
+                'warn'
+              );
+            }
+          } else {
+            setStatusBadge(el('assemblySelectionStatus'), selAsm.message, 'err');
+          }
         } else {
           setStatusBadge(el('assemblySelectionStatus'), 'No assembly group selected.', 'warn');
         }
@@ -2429,7 +2521,11 @@
       }
 
       function triggerAssemblyAction(callbackName) {
-        if (!isReady || isBuilding) {
+        if (!isReady || isBusy()) {
+          return;
+        }
+        if (callbackName === 'update_assembly' && !hasMatchingLoadedTarget()) {
+          setStatusBadge(el('assemblyStatus'), 'Load the selected assembly before updating.', 'err');
           return;
         }
         var payload;
@@ -2440,12 +2536,19 @@
           return;
         }
 
+        var wirePayload = callbackName === 'update_assembly' ? {
+          target_entity_id: loadedTargetEntityId,
+          target_model_id: loadedTargetModelId,
+          assembly: payload
+        } : payload;
+
         isBuilding = true;
         updateActionButtons();
-        if (!callRuby(callbackName, JSON.stringify(payload))) {
+        var res = callRuby(callbackName, JSON.stringify(wirePayload));
+        if (!res.ok) {
           isBuilding = false;
           updateActionButtons();
-          setStatusBadge(el('assemblyStatus'), 'SketchUp bridge unavailable.', 'err');
+          setStatusBadge(el('assemblyStatus'), res.error, 'err');
         }
       }
 
@@ -2487,9 +2590,23 @@
         },
         onBuildResult: function (result) {
           isBuilding = false;
-          updateActionButtons();
+          if (result && result.ok && result.mode === 'assembly') {
+            if (result.action === 'update') {
+              if (result.entity_id != null) {
+                loadedTargetEntityId = result.entity_id;
+              }
+              if (result.model_id != null) {
+                loadedTargetModelId = result.model_id;
+              }
+            } else if (result.action === 'build') {
+              loadedTargetEntityId = null;
+              loadedTargetModelId = null;
+            }
+          }
           if (result && result.selection) {
             updateSelectionState(result.selection);
+          } else {
+            updateActionButtons();
           }
           if (!result) {
             return;
@@ -2501,7 +2618,16 @@
           }
         },
         onAssemblyPreset: function (data) {
+          var reqId = data && data.request_id != null ? data.request_id : null;
+          if (reqId === null || reqId === activeLoadPresetSeq) {
+            pendingLoadPreset = false;
+          }
+          if (reqId !== null && reqId !== editorLoadSeq) {
+            updateActionButtons();
+            return;
+          }
           if (!data) {
+            updateActionButtons();
             return;
           }
           if (data.ok && data.assembly) {
@@ -2513,18 +2639,32 @@
           } else {
             setStatusBadge(el('assemblyStatus'), data.message || 'Failed to load preset.', 'err');
           }
+          updateActionButtons();
         },
         onAssemblyLoaded: function (data) {
+          var reqId = data && data.request_id != null ? data.request_id : null;
+          if (reqId === null || reqId === activeLoadAssemblySeq) {
+            pendingLoadAssembly = false;
+          }
           if (data && data.selection) {
             updateSelectionState(data.selection);
           }
+          if (reqId !== null && reqId !== editorLoadSeq) {
+            updateActionButtons();
+            return;
+          }
           if (!data) {
+            updateActionButtons();
             return;
           }
           if (data.ok && data.assembly) {
+            loadedTargetEntityId = data.entity_id != null ? data.entity_id : null;
+            loadedTargetModelId = data.model_id != null ? data.model_id : null;
             setAssemblyState(data.assembly);
+            updateSelectionState(selectionState);
             setStatusBadge(el('assemblyStatus'), data.message || 'Assembly loaded from selection.', 'ok');
           } else {
+            updateActionButtons();
             setStatusBadge(el('assemblyStatus'), data.message || 'Could not load selected assembly.', 'err');
           }
         }
@@ -2533,6 +2673,13 @@
       document.addEventListener('DOMContentLoaded', function () {
         isReady = false;
         isBuilding = false;
+        pendingLoadAssembly = false;
+        pendingLoadPreset = false;
+        editorLoadSeq = 0;
+        activeLoadAssemblySeq = 0;
+        activeLoadPresetSeq = 0;
+        loadedTargetEntityId = null;
+        loadedTargetModelId = null;
         updateActionButtons();
 
         el('tabSingleProfile').addEventListener('click', function () { switchMode('single'); });
@@ -2546,12 +2693,15 @@
         }
 
         el('refreshBtn').addEventListener('click', function () {
-          callRuby('get_selection_info');
+          var res = callRuby('get_selection_info');
+          if (!res.ok && (isReady || res.reason === 'exception')) {
+            setStatusBadge(el('selectionStatus'), res.error, 'err');
+          }
         });
 
         el('profileForm').addEventListener('submit', function (event) {
           event.preventDefault();
-          if (!isReady || isBuilding) {
+          if (!isReady || isBusy()) {
             return;
           }
           var payload = collectPayload();
@@ -2565,18 +2715,36 @@
           }
           isBuilding = true;
           updateActionButtons();
-          if (!callRuby('build_profile', JSON.stringify(payload))) {
+          var res = callRuby('build_profile', JSON.stringify(payload));
+          if (!res.ok) {
             isBuilding = false;
             updateActionButtons();
-            setStatusBadge(el('buildStatus'), 'SketchUp bridge unavailable.', 'err');
+            setStatusBadge(el('buildStatus'), res.error, 'err');
           }
         });
 
         function applyPresetSelection() {
+          if (isBusy()) {
+            return;
+          }
           var presetKey = el('asmPreset').value;
-          if (!callRuby('load_assembly_preset', presetKey)) {
-            var localPreset = cachedAssemblyPresets[presetKey] || createFallbackPresetSimpleRailing();
+          if (!window.sketchup || typeof window.sketchup.load_assembly_preset !== 'function') {
+            editorLoadSeq++;
+            var localPreset = Object.prototype.hasOwnProperty.call(cachedAssemblyPresets, presetKey) ?
+              cachedAssemblyPresets[presetKey] : createFallbackPresetSimpleRailing();
             setAssemblyState(localPreset);
+            updateActionButtons();
+            return;
+          }
+          var reqId = ++editorLoadSeq;
+          activeLoadPresetSeq = reqId;
+          pendingLoadPreset = true;
+          updateActionButtons();
+          var res = callRuby('load_assembly_preset', JSON.stringify({ preset_name: presetKey, request_id: reqId }));
+          if (!res.ok) {
+            pendingLoadPreset = false;
+            updateActionButtons();
+            setStatusBadge(el('assemblyStatus'), res.error, 'err');
           }
         }
 
@@ -2628,11 +2796,18 @@
         });
 
         el('loadSelectedAsmBtn').addEventListener('click', function () {
-          if (!isReady || isBuilding) {
+          if (!isReady || isBusy()) {
             return;
           }
-          if (!callRuby('load_selected_assembly')) {
-            setStatusBadge(el('assemblyStatus'), 'SketchUp bridge unavailable.', 'err');
+          var reqId = ++editorLoadSeq;
+          activeLoadAssemblySeq = reqId;
+          pendingLoadAssembly = true;
+          updateActionButtons();
+          var res = callRuby('load_selected_assembly', JSON.stringify({ request_id: reqId }));
+          if (!res.ok) {
+            pendingLoadAssembly = false;
+            updateActionButtons();
+            setStatusBadge(el('assemblyStatus'), res.error, 'err');
           }
         });
 
@@ -2645,9 +2820,14 @@
         });
 
         syncPresetControls();
-        if (!callRuby('ready')) {
+        var readyRes = callRuby('ready');
+        if (!readyRes.ok) {
           setAssemblyState(createFallbackPresetSimpleRailing());
-          setStatusBadge(el('selectionStatus'), 'Preview mode (outside SketchUp).', 'warn');
+          setStatusBadge(
+            el('selectionStatus'),
+            readyRes.reason === 'exception' ? readyRes.error : 'Preview mode (outside SketchUp).',
+            readyRes.reason === 'exception' ? 'err' : 'warn'
+          );
         }
       });
     })();

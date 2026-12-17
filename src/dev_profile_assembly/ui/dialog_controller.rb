@@ -84,7 +84,7 @@ module DevName
             end
 
             selected = selected_entities_for(model)
-            selected_assembly = selected_assembly_summary(selected)
+            selected_assembly = selected_assembly_summary(model, selected)
             definitions = available_definitions(model)
             edges = selected.grep(Sketchup::Edge).select(&:valid?)
             path_data = Core::Geometry::PathExtractor.extract(edges)
@@ -147,16 +147,16 @@ module DevName
               with_build_lock(dialog) { handle_build_profile(raw_payload) }
             end
 
-            dialog.add_action_callback('load_assembly_preset') do |_ctx, preset_name|
+            dialog.add_action_callback('load_assembly_preset') do |_ctx, raw_preset, raw_request_id = nil|
               next unless @dialog.equal?(dialog) && @ready
 
-              handle_load_assembly_preset(preset_name)
+              handle_load_assembly_preset(raw_preset, raw_request_id)
             end
 
-            dialog.add_action_callback('load_selected_assembly') do |_ctx|
+            dialog.add_action_callback('load_selected_assembly') do |_ctx, raw_request = nil|
               next unless @dialog.equal?(dialog) && @ready
 
-              handle_load_selected_assembly
+              handle_load_selected_assembly(raw_request)
             end
 
             dialog.add_action_callback('build_assembly') do |_ctx, raw_payload|
@@ -223,7 +223,7 @@ module DevName
             model.selection.to_a
           end
 
-          def selected_assembly_summary(selected_entities)
+          def selected_assembly_summary(model, selected_entities)
             assembly_groups = selected_entities.select do |entity|
               Core::Schema::AttributeStore.assembly_group?(entity)
             end
@@ -240,11 +240,13 @@ module DevName
             group = assembly_groups.first
             group_name = group.name.to_s
             entity_id = entity_id_for(group)
+            model_id = model_id_for(model)
             if selected_entities.size != 1
               return invalid_assembly_selection(
                 count: 1,
                 group_name: group_name,
                 entity_id: entity_id,
+                model_id: model_id,
                 message: 'Select only one assembly group (deselect other entities) to load or update.'
               )
             end
@@ -255,6 +257,7 @@ module DevName
                 count: 1,
                 group_name: group_name,
                 entity_id: entity_id,
+                model_id: model_id,
                 message: 'Selected assembly group has invalid or corrupt metadata.'
               )
             end
@@ -266,6 +269,7 @@ module DevName
               count: 1,
               group_name: group_name,
               entity_id: entity_id,
+              model_id: model_id,
               assembly: loaded[:assembly_spec].to_h,
               closed: loaded[:closed],
               path_point_count: point_count,
@@ -273,12 +277,13 @@ module DevName
             }
           end
 
-          def invalid_assembly_selection(count:, message:, group_name: nil, entity_id: nil)
+          def invalid_assembly_selection(count:, message:, group_name: nil, entity_id: nil, model_id: nil)
             {
               valid: false,
               count: count,
               group_name: group_name,
               entity_id: entity_id,
+              model_id: model_id,
               assembly: nil,
               closed: false,
               path_point_count: 0,
@@ -335,6 +340,10 @@ module DevName
             entity.respond_to?(:entityID) ? entity.entityID : nil
           end
 
+          def model_id_for(model)
+            model.is_a?(Sketchup::Model) ? model.object_id : nil
+          end
+
           def handle_build_profile(raw_payload)
             model = Sketchup.active_model
             payload = parse_payload(raw_payload)
@@ -385,7 +394,8 @@ module DevName
             )
           end
 
-          def handle_load_assembly_preset(preset_name)
+          def handle_load_assembly_preset(raw_preset, raw_request_id = nil)
+            preset_name, request_id = parse_preset_request(raw_preset, raw_request_id)
             unless preset_name.is_a?(String) || preset_name.is_a?(Symbol)
               raise ArgumentError, 'Assembly preset name must be a String.'
             end
@@ -398,10 +408,11 @@ module DevName
                 ok: true,
                 preset_name: key,
                 assembly: spec.to_h,
+                request_id: request_id,
                 message: "Loaded preset #{spec.assembly_name}."
               }
             )
-          rescue Core::Schema::AssemblySpec::ValidationError, ArgumentError => e
+          rescue Core::Schema::AssemblySpec::ValidationError, JSON::ParserError, ArgumentError => e
             safe_name = preset_name.is_a?(String) || preset_name.is_a?(Symbol) ? preset_name.to_s : ''
             dispatch(
               'onAssemblyPreset',
@@ -409,13 +420,15 @@ module DevName
                 ok: false,
                 preset_name: safe_name,
                 assembly: nil,
+                request_id: request_id,
                 message: e.message
               }
             )
           end
 
-          def handle_load_selected_assembly
+          def handle_load_selected_assembly(raw_request = nil)
             model = Sketchup.active_model
+            request_id = parse_request_id(raw_request)
             group, loaded = resolve_selected_assembly!(model)
             dispatch(
               'onAssemblyLoaded',
@@ -423,14 +436,17 @@ module DevName
                 ok: true,
                 group_name: group.name.to_s,
                 entity_id: entity_id_for(group),
+                model_id: model_id_for(model),
                 assembly: loaded[:assembly_spec].to_h,
                 closed: loaded[:closed],
                 path_point_count: loaded[:path_points_mm].size,
+                request_id: request_id,
                 selection: selection_summary(model),
                 message: "Loaded assembly from #{group.name}."
               }
             )
           rescue ArgumentError,
+                 JSON::ParserError,
                  Core::Schema::AssemblySpec::ValidationError,
                  Core::Geometry::GeometryError => e
             dispatch(
@@ -438,6 +454,7 @@ module DevName
               {
                 ok: false,
                 assembly: nil,
+                request_id: request_id,
                 selection: selection_summary(model),
                 message: e.message
               }
@@ -448,6 +465,7 @@ module DevName
               {
                 ok: false,
                 assembly: nil,
+                request_id: request_id,
                 selection: selection_summary(model),
                 message: "Unexpected error loading assembly: #{e.message}"
               }
@@ -477,7 +495,9 @@ module DevName
           def handle_update_assembly(raw_payload)
             model = Sketchup.active_model
             group, _loaded = resolve_selected_assembly!(model)
-            spec = parse_assembly_spec(raw_payload)
+            target_entity_id, target_model_id, raw_assembly = parse_update_envelope(raw_payload)
+            validate_update_target!(model, group, target_entity_id, target_model_id)
+            spec = parse_assembly_spec(raw_assembly)
             result = Core::AssemblyBuilder.rebuild_group(model, group, spec)
             dispatch_assembly_build_result(model, result, action: 'update', verb: 'Updated')
           rescue Core::Schema::AssemblySpec::ValidationError,
@@ -511,6 +531,7 @@ module DevName
                 action: action,
                 group_name: group.name,
                 entity_id: entity_id_for(group),
+                model_id: model_id_for(model),
                 profile_count: profile_count,
                 component_count: component_count,
                 span_count: span_count,
@@ -568,6 +589,101 @@ module DevName
                 raise ArgumentError, 'Assembly payload must be a JSON object.'
               end
             spec.validate!
+          end
+
+          def parse_update_envelope(raw_payload)
+            raw_hash = parse_json_hash(raw_payload, 'Assembly update payload must be a JSON object.')
+            envelope = Core::Schema::AssemblySpec::Coercion.symbolize_hash(raw_hash, 'Assembly update')
+            Core::Schema::AssemblySpec::Coercion.reject_unknown_keys!(
+              envelope,
+              %i[target_entity_id target_model_id assembly],
+              'assembly update'
+            )
+
+            target_entity_id = envelope[:target_entity_id]
+            unless target_entity_id.is_a?(Integer)
+              raise ArgumentError,
+                    'Update target_entity_id is required. Click "Load Selected Assembly" before updating.'
+            end
+
+            target_model_id = envelope[:target_model_id]
+            if !target_model_id.nil? && !target_model_id.is_a?(Integer)
+              raise ArgumentError, 'Update target_model_id must be an Integer.'
+            end
+            raise ArgumentError, 'Assembly update payload is missing assembly.' unless envelope.key?(:assembly)
+
+            [target_entity_id, target_model_id, envelope[:assembly]]
+          end
+
+          def validate_update_target!(model, group, target_entity_id, target_model_id)
+            if !target_model_id.nil? && model_id_for(model) != target_model_id
+              raise ArgumentError,
+                    'Active SketchUp model changed since the assembly was loaded. ' \
+                    'Click "Load Selected Assembly" before updating.'
+            end
+
+            current_id = entity_id_for(group)
+            return if !current_id.nil? && current_id == target_entity_id
+
+            raise ArgumentError,
+                  "Selected assembly changed (expected target ID #{target_entity_id}, " \
+                  "found #{current_id.inspect}). Click \"Load Selected Assembly\" before updating."
+          end
+
+          def parse_preset_request(raw_preset, raw_request_id)
+            request_id = validate_optional_request_id(raw_request_id)
+            if raw_preset.is_a?(Hash) || (raw_preset.is_a?(String) && raw_preset.lstrip.start_with?('{'))
+              raw_hash = parse_json_hash(raw_preset, 'Assembly preset payload must be a JSON object.')
+              envelope = Core::Schema::AssemblySpec::Coercion.symbolize_hash(raw_hash, 'Assembly preset')
+              Core::Schema::AssemblySpec::Coercion.reject_unknown_keys!(
+                envelope,
+                %i[preset_name request_id],
+                'assembly preset'
+              )
+              if envelope.key?(:request_id)
+                request_id = validate_optional_request_id(envelope[:request_id])
+              end
+              return [envelope[:preset_name], request_id]
+            end
+
+            [raw_preset, request_id]
+          end
+
+          def parse_request_id(raw_request)
+            return nil if raw_request.nil?
+            return raw_request if raw_request.is_a?(Integer)
+            return nil if raw_request.is_a?(String) && raw_request.strip.empty?
+
+            raw_hash = parse_json_hash(raw_request, 'Request payload must be a JSON object or integer.')
+            envelope = Core::Schema::AssemblySpec::Coercion.symbolize_hash(raw_hash, 'Assembly request')
+            Core::Schema::AssemblySpec::Coercion.reject_unknown_keys!(
+              envelope,
+              %i[request_id],
+              'assembly request'
+            )
+            validate_optional_request_id(envelope[:request_id])
+          end
+
+          def validate_optional_request_id(value)
+            return nil if value.nil?
+            return value if value.is_a?(Integer)
+
+            raise ArgumentError, 'request_id must be an Integer.'
+          end
+
+          def parse_json_hash(raw_payload, error_message)
+            parsed =
+              case raw_payload
+              when Hash
+                raw_payload
+              when String
+                JSON.parse(Core::Schema::AssemblySpec::Coercion.json_text(raw_payload, 'JSON payload'))
+              else
+                raise ArgumentError, error_message
+              end
+            raise ArgumentError, error_message unless parsed.is_a?(Hash)
+
+            parsed
           end
 
           def dialog_html_path

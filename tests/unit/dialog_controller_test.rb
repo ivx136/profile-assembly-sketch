@@ -456,16 +456,19 @@ class DialogControllerTest < Minitest::Test
   end
 
   def stub_singleton(target, method_name, &replacement)
+    sym = method_name.to_sym
     eigenclass = target.singleton_class
-    had_original = eigenclass.method_defined?(method_name) || eigenclass.private_method_defined?(method_name)
-    original_method = eigenclass.instance_method(method_name) if had_original
-    eigenclass.define_method(method_name, &replacement)
+    defined_locally = eigenclass.method_defined?(sym, false) || eigenclass.private_method_defined?(sym, false)
+    was_private = eigenclass.private_method_defined?(sym, false)
+    original_method = eigenclass.instance_method(sym) if defined_locally
+    eigenclass.define_method(sym, &replacement)
 
     @restorers << lambda do
-      if had_original
-        eigenclass.define_method(method_name, original_method)
-      elsif eigenclass.method_defined?(method_name)
-        eigenclass.remove_method(method_name)
+      if defined_locally
+        eigenclass.define_method(sym, original_method)
+        eigenclass.send(:private, sym) if was_private
+      elsif eigenclass.method_defined?(sym, false) || eigenclass.private_method_defined?(sym, false)
+        eigenclass.remove_method(sym)
       end
     end
   end
@@ -535,11 +538,58 @@ class DialogControllerTest < Minitest::Test
     d1.simulate_window_x_close
     assert DialogController.visible?
 
-    # Callbacks from stale dialog instance must be ignored.
+    # Callbacks from stale dialog instance must be ignored across M1 & M2 actions.
     d3.trigger('ready')
     before = d3.scripts.size
+    stale_builder_calls = 0
+    stub_singleton(Builder, :build_from_selection) { |_m, _s| stale_builder_calls += 1; {} }
+    stub_singleton(AssemblyBuilder, :build_from_selection) { |_m, _s| stale_builder_calls += 1; {} }
+    stub_singleton(AssemblyBuilder, :rebuild_group) { |_m, _g, _s| stale_builder_calls += 1; {} }
+
     d1.trigger('get_selection_info')
+    d1.trigger('load_assembly_preset', 'simple_railing')
+    d1.trigger('load_selected_assembly', JSON.generate({ request_id: 1 }))
+    d1.trigger('build_profile', JSON.generate({ preset: 'rect' }))
+    d1.trigger('build_assembly', JSON.generate(AssemblySpec.preset('simple_railing').to_h))
+    d1.trigger(
+      'update_assembly',
+      JSON.generate({ target_entity_id: 1, assembly: AssemblySpec.preset('simple_railing').to_h })
+    )
     assert_equal before, d3.scripts.size
+    assert_empty d1.scripts
+    assert_equal 0, stale_builder_calls
+    refute DialogController.instance_variable_get(:@building)
+  end
+
+  def test_with_build_lock_blocks_all_build_callbacks_before_ready
+    dialog = DialogController.show
+    builder_calls = 0
+    stub_singleton(Builder, :build_from_selection) { |_m, _s| builder_calls += 1; {} }
+    stub_singleton(AssemblyBuilder, :build_from_selection) { |_m, _s| builder_calls += 1; {} }
+    stub_singleton(AssemblyBuilder, :rebuild_group) { |_m, _g, _s| builder_calls += 1; {} }
+
+    dialog.trigger('build_profile', JSON.generate({ preset: 'rect' }))
+    dialog.trigger('build_assembly', JSON.generate(AssemblySpec.preset('simple_railing').to_h))
+    dialog.trigger(
+      'update_assembly',
+      JSON.generate({ target_entity_id: 42, assembly: AssemblySpec.preset('simple_railing').to_h })
+    )
+
+    assert_equal 0, builder_calls
+    assert_empty dialog.scripts
+    refute DialogController.instance_variable_get(:@building)
+  end
+
+  def test_stub_singleton_restores_inherited_method_owner_to_class
+    klass = Class.new
+    assert_equal Class, klass.method(:new).owner
+
+    stub_singleton(klass, :new) { :stubbed }
+    assert_equal :stubbed, klass.new
+    assert_equal klass.singleton_class, klass.method(:new).owner
+
+    @restorers.pop.call
+    assert_equal Class, klass.method(:new).owner
   end
 
   def test_dispatch_requires_allowed_handler_visible_and_ready
@@ -621,11 +671,13 @@ class DialogControllerTest < Minitest::Test
     assert_nil bad_edge_sum[:selected_assembly]
 
     asm_group = make_assembly_group(name: 'Assembly: Main Fence', entity_id: 555, preset: 'fence_panel')
-    asm_sum = DialogController.selection_summary(FakeModel.new(selection: [asm_group]))
+    asm_model = FakeModel.new(selection: [asm_group])
+    asm_sum = DialogController.selection_summary(asm_model)
     refute asm_sum[:valid] # Not an edge path
     assert asm_sum[:selected_assembly][:valid]
     assert_equal 'Assembly: Main Fence', asm_sum[:selected_assembly][:group_name]
     assert_equal 555, asm_sum[:selected_assembly][:entity_id]
+    assert_equal asm_model.object_id, asm_sum[:selected_assembly][:model_id]
     assert_equal AssemblySpec.preset('fence_panel').to_h, asm_sum[:selected_assembly][:assembly]
     assert_equal 2, asm_sum[:selected_assembly][:path_point_count]
     refute asm_sum[:selected_assembly][:closed]
@@ -672,10 +724,26 @@ class DialogControllerTest < Minitest::Test
       assert_equal 'onAssemblyPreset', msg[:handler]
       assert msg[:payload]['ok']
       assert_equal preset_name, msg[:payload]['preset_name']
+      assert_nil msg[:payload]['request_id']
       assert_equal AssemblySpec.preset(preset_name).to_h, msg[:payload]['assembly']
     end
 
-    ['unknown_preset', nil, 123].each do |bad_preset|
+    # Envelope with request_id (M1 async sequence tracking)
+    dialog.trigger('load_assembly_preset', JSON.generate({ preset_name: 'fence_panel', request_id: 17 }))
+    env_ok = dialog.last_dispatch
+    assert_equal 'onAssemblyPreset', env_ok[:handler]
+    assert env_ok[:payload]['ok']
+    assert_equal 17, env_ok[:payload]['request_id']
+    assert_equal 'fence_panel', env_ok[:payload]['preset_name']
+
+    dialog.trigger('load_assembly_preset', JSON.generate({ preset_name: 'unknown_preset', request_id: 18 }))
+    env_err = dialog.last_dispatch
+    assert_equal 'onAssemblyPreset', env_err[:handler]
+    refute env_err[:payload]['ok']
+    assert_equal 18, env_err[:payload]['request_id']
+    assert_nil env_err[:payload]['assembly']
+
+    ['unknown_preset', nil, 123, JSON.generate({ preset_name: 'simple_railing', request_id: 'bad' })].each do |bad_preset|
       dialog.trigger('load_assembly_preset', bad_preset)
       msg = dialog.last_dispatch
       assert_equal 'onAssemblyPreset', msg[:handler]
@@ -695,7 +763,24 @@ class DialogControllerTest < Minitest::Test
     assert msg[:payload]['ok']
     assert_equal 'Assembly: Curb', msg[:payload]['group_name']
     assert_equal 303, msg[:payload]['entity_id']
+    assert_equal @model.object_id, msg[:payload]['model_id']
+    assert_nil msg[:payload]['request_id']
     assert_equal AssemblySpec.preset('curb_guardrail').to_h, msg[:payload]['assembly']
+
+    # Envelope with request_id (M1 async sequence tracking)
+    dialog.trigger('load_selected_assembly', JSON.generate({ request_id: 23 }))
+    req_msg = dialog.last_dispatch
+    assert_equal 'onAssemblyLoaded', req_msg[:handler]
+    assert req_msg[:payload]['ok']
+    assert_equal 23, req_msg[:payload]['request_id']
+
+    # Error response still echoes valid request_id so UI clears pending lock
+    @model = FakeModel.new(selection: [])
+    dialog.trigger('load_selected_assembly', JSON.generate({ request_id: 24 }))
+    req_err = dialog.last_dispatch
+    assert_equal 'onAssemblyLoaded', req_err[:handler]
+    refute req_err[:payload]['ok']
+    assert_equal 24, req_err[:payload]['request_id']
 
     # Fail-fast cases
     corrupt_group = make_assembly_group(entity_id: 404)
@@ -834,6 +919,8 @@ class DialogControllerTest < Minitest::Test
   def test_update_assembly_happy_path_and_selection_guards
     dialog = open_ready_dialog
     asm_group = make_assembly_group(name: 'Assembly: Editable', entity_id: 909, preset: 'simple_railing')
+    other_group = make_assembly_group(name: 'Assembly: Other', entity_id: 999, preset: 'simple_railing')
+    same_id_other_model_group = make_assembly_group(name: 'Assembly: Other Model', entity_id: 909, preset: 'simple_railing')
     rebuilt_calls = []
     stub_singleton(AssemblyBuilder, :rebuild_group) do |model, group, spec|
       rebuilt_calls << [model, group, spec]
@@ -850,7 +937,12 @@ class DialogControllerTest < Minitest::Test
 
     @model = FakeModel.new(selection: [asm_group])
     updated_hash = AssemblySpec.preset('fence_panel').to_h
-    dialog.trigger('update_assembly', JSON.generate(updated_hash))
+    valid_envelope = {
+      target_entity_id: 909,
+      target_model_id: @model.object_id,
+      assembly: updated_hash
+    }
+    dialog.trigger('update_assembly', JSON.generate(valid_envelope))
     msg = dialog.last_dispatch
     assert_equal 'onBuildResult', msg[:handler]
     assert msg[:payload]['ok']
@@ -858,21 +950,40 @@ class DialogControllerTest < Minitest::Test
     assert_equal 'update', msg[:payload]['action']
     assert_equal 'Assembly: Editable', msg[:payload]['group_name']
     assert_equal 909, msg[:payload]['entity_id']
+    assert_equal @model.object_id, msg[:payload]['model_id']
     assert_equal 1, rebuilt_calls.size
     assert_same asm_group, rebuilt_calls.first[1]
     assert_equal 'Fence Panel', rebuilt_calls.first[2].assembly_name
 
-    # Fail-fast BEFORE calling rebuild_group on invalid selection or invalid payload
+    # B1 & selection/payload guards: must fail-fast BEFORE calling rebuild_group
     corrupt_group = make_assembly_group(entity_id: 910)
     corrupt_group.attribute_dictionary(AttributeStore::DICTIONARY_NAME)['assembly_json'] = '{}'
-    [
-      [FakeModel.new(selection: []), JSON.generate(updated_hash)],
-      [FakeModel.new(selection: [asm_group, make_assembly_group(entity_id: 911)]), JSON.generate(updated_hash)],
-      [FakeModel.new(selection: [asm_group, make_open_edges.first]), JSON.generate(updated_hash)],
-      [FakeModel.new(selection: [corrupt_group]), JSON.generate(updated_hash)],
-      [nil, JSON.generate(updated_hash)],
+    other_model = FakeModel.new(selection: [same_id_other_model_group])
+
+    bad_cases = [
+      [FakeModel.new(selection: [other_group]), JSON.generate(valid_envelope)],
+      [other_model, JSON.generate(valid_envelope)],
+      [FakeModel.new(selection: [asm_group]), JSON.generate(updated_hash)],
+      [
+        FakeModel.new(selection: [asm_group]),
+        JSON.generate({ target_entity_id: nil, target_model_id: @model.object_id, assembly: updated_hash })
+      ],
+      [
+        FakeModel.new(selection: [asm_group]),
+        JSON.generate({ target_entity_id: '909', target_model_id: @model.object_id, assembly: updated_hash })
+      ],
+      [
+        FakeModel.new(selection: [asm_group]),
+        JSON.generate({ target_entity_id: 909, extra: 1, assembly: updated_hash })
+      ],
+      [FakeModel.new(selection: []), JSON.generate(valid_envelope)],
+      [FakeModel.new(selection: [asm_group, make_assembly_group(entity_id: 911)]), JSON.generate(valid_envelope)],
+      [FakeModel.new(selection: [asm_group, make_open_edges.first]), JSON.generate(valid_envelope)],
+      [FakeModel.new(selection: [corrupt_group]), JSON.generate(valid_envelope)],
+      [nil, JSON.generate(valid_envelope)],
       [FakeModel.new(selection: [asm_group]), '{bad_json']
-    ].each do |bad_model, payload|
+    ]
+    bad_cases.each do |bad_model, payload|
       @model = bad_model
       dialog.trigger('update_assembly', payload)
       err = dialog.last_dispatch
@@ -884,6 +995,72 @@ class DialogControllerTest < Minitest::Test
     assert_equal 1, rebuilt_calls.size
   end
 
+  def test_non_custom_span_preserves_optional_profile_spec_and_nil_across_load_update
+    dialog = open_ready_dialog
+    optional_profile = ProfileSpec.new(
+      profile_name: 'Optional Span Profile',
+      preset: 'l_angle',
+      width_mm: 40.0,
+      height_mm: 60.0,
+      thickness_mm: 8.0
+    )
+    spec = AssemblySpec.new(
+      assembly_name: 'Optional Profile Roundtrip',
+      component_members: [DevName::ProfileAssembly::Core::Schema::ComponentMemberSpec.new(member_name: 'Post')],
+      span_members: [
+        DevName::ProfileAssembly::Core::Schema::SpanMemberSpec.new(
+          member_name: 'Panel With Profile',
+          span_type: 'panel',
+          source_component_member: 'Post',
+          profile_spec: optional_profile
+        ),
+        DevName::ProfileAssembly::Core::Schema::SpanMemberSpec.new(
+          member_name: 'Rail Without Profile',
+          span_type: 'picket_rail',
+          source_component_member: 'Post',
+          profile_spec: nil
+        )
+      ]
+    )
+    asm_group = FakeGroup.new(name: 'Assembly: Optional Span', entity_id: 1201)
+    AttributeStore.save_assembly(asm_group, spec, [pt(0), pt(2000)], closed: false)
+    @model = FakeModel.new(selection: [asm_group])
+
+    dialog.trigger('load_selected_assembly', JSON.generate({ request_id: 1 }))
+    loaded = dialog.last_dispatch[:payload]
+    assert loaded['ok']
+    loaded_spans = loaded.dig('assembly', 'span_members')
+    assert_equal optional_profile.to_h, loaded_spans[0]['profile_spec']
+    assert_nil loaded_spans[1]['profile_spec']
+
+    rebuilt_specs = []
+    stub_singleton(AssemblyBuilder, :rebuild_group) do |_model, group, new_spec|
+      rebuilt_specs << new_spec
+      {
+        group: group,
+        profile_count: 0,
+        component_count: 2,
+        span_count: 2,
+        face_count: 20,
+        closed: false,
+        schema_version: '2.0'
+      }
+    end
+
+    dialog.trigger(
+      'update_assembly',
+      JSON.generate({
+        target_entity_id: loaded['entity_id'],
+        target_model_id: loaded['model_id'],
+        assembly: loaded['assembly']
+      })
+    )
+    assert dialog.last_dispatch[:payload]['ok']
+    assert_equal 1, rebuilt_specs.size
+    assert_equal optional_profile.to_h, rebuilt_specs.first.span_members[0].profile_spec.to_h
+    assert_nil rebuilt_specs.first.span_members[1].profile_spec
+  end
+
   def test_building_lock_prevents_reentrancy_and_resets_after_error
     dialog = open_ready_dialog
     nested_calls = 0
@@ -893,7 +1070,10 @@ class DialogControllerTest < Minitest::Test
       # Attempt re-entrant calls while @building is active
       dialog.trigger('build_assembly', AssemblySpec.preset('simple_railing').to_h)
       dialog.trigger('build_profile', { 'preset' => 'rect' })
-      dialog.trigger('update_assembly', AssemblySpec.preset('simple_railing').to_h)
+      dialog.trigger(
+        'update_assembly',
+        { target_entity_id: 42, assembly: AssemblySpec.preset('simple_railing').to_h }
+      )
       raise GeometryError, 'Simulated failure inside build'
     end
 
