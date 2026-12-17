@@ -18,7 +18,16 @@ Semua agen wajib mematuhi `AGENTS.md`, `.agents/skills/sketchup-ruby-api-guard/S
   - `[CODEX-3D]`: implementasi modul geometri 3D presisi dengan `options: { reasoningEffort: "xhigh" }`.
   - **QA / Review**: audit diff & kode dengan `options: { reasoningEffort: "high" }`.
 - **Pi (`pi`, `kenari/deepseek-v4-1-flash-1214`, worktree terisolasi)**:
-  - `[PI-BUILDER]`, unit test (`tests/unit/*_test.rb`), dan revisi temuan review dengan `options: { thinking: "max" }`.
+  - `[PI-BUILDER]`, unit test (`tests/unit/*_test.rb`), dan revisi temuan review.
+  - **Pola Kecepatan Optimal (Pecah Hingga 5 Agent Pi Paralel Bebas Konflik File)**:
+    - **Pi-1 (Lead — `src/` & verifikasi akhir)**: menulis modul `src/...rb` (`options: { thinking: "high" }`, atau `"max"` hanya bila desain inti sangat kompleks), lalu setelah semua subagent selesai menjalankan RuboCop + uji gabungan 1-proses CI ASC & DESC + `git commit`.
+    - **Pi-2 s.d. Pi-5 (4 Subagent Paralel via `delegate_task`, `isolation: "shared"`, `thinking: "high"`)**: tiap subagent memegang **1 file terpisah** (~200–350 baris/agent, 0 bentrok file), misalnya:
+      - `Pi-2`: shared/local test helper & stub (`tests/unit/test_helper.rb` atau helper khusus)
+      - `Pi-3`: unit test happy-path & preset (`tests/unit/<modul>_core_test.rb`)
+      - `Pi-4`: unit test edge-case, fail-fast & rollback (`tests/unit/<modul>_edge_test.rb`)
+      - `Pi-5`: unit test kompatibilitas & integrasi (`tests/unit/<modul>_compat_test.rb`)
+      *(atau jika ticket memiliki beberapa file `src/` independen, distribusikan file `src/` & `tests/` di antara ke-5 agent).*
+    - **Revisi temuan review**: pecah paralel antar file jika menyentuh beberapa file, gunakan `options: { thinking: "high" }`.
 
 ## Aturan Ketat Isolasi Worktree, Anti Infinite Loop & MCP SketchUp
 1. **Gunakan Jalur Native MCP `t3-code` — Thread Baru Langsung di Sidebar**: Jangan membuat skrip dispatcher headless baru di `scripts/`. Gunakan **`t3_thread_launch`** (`workspaceStrategy: { type: "worktree", ... }`) untuk setiap worker & reviewer agar langsung tampil sebagai thread mandiri di sidebar T3 Code (hindari subagent child `delegate_task` tersembunyi kecuali user meminta secara khusus). Gunakan `t3_thread_send`, `t3_thread_wait`, dan `t3_thread_read` untuk koordinasi & revisi.

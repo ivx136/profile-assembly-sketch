@@ -7,6 +7,27 @@
       "source": "addyosmani/agent-skills",
       "sourceType": "github"
     },
+    "dispatching-parallel-agents": {
+      "commit": "522986dabe61efd8bee711a6ffe30df679cf6195",
+      "computedHash": "d799e464fdfb0edc80b3b7ad7cce03e64ee07fc5db231c988688a81438503659",
+      "skillPath": "skills/dispatching-parallel-agents/SKILL.md",
+      "source": "obra/superpowers",
+      "sourceType": "github"
+    },
+    "executing-plans": {
+      "commit": "522986dabe61efd8bee711a6ffe30df679cf6195",
+      "computedHash": "a8d6b5dbf885539b1892eebb2a7d80cc69b923cbc8c8f7c3c4ccaab59a179df9",
+      "skillPath": "skills/executing-plans/SKILL.md",
+      "source": "obra/superpowers",
+      "sourceType": "github"
+    },
+    "iterative-retrieval": {
+      "commit": "bf100d562a6643406a67a0ec3c63a6b68058112f",
+      "computedHash": "44ad3e51457af154995397722935c58882b871768b056f22d7eeefa11b5fdcfc",
+      "skillPath": "skills/iterative-retrieval/SKILL.md",
+      "source": "affaan-m/ECC",
+      "sourceType": "github"
+    },
     "receiving-code-review": {
       "commit": "522986dabe61efd8bee711a6ffe30df679cf6195",
       "computedHash": "528d336858d6f7d22cfcb887a249409ce682cb7d37a939cb15a82f2576a35876",
@@ -33,6 +54,13 @@
       "computedHash": "de560656414f98a6ac455c3f58b8ed306df83220e29d0ef79f7b3957afb6934b",
       "skillPath": ".claude/skills/sketchup-review-extension/SKILL.md",
       "source": "SketchUp/sketchup-extension-vscode-project",
+      "sourceType": "github"
+    },
+    "subagent-driven-development": {
+      "commit": "522986dabe61efd8bee711a6ffe30df679cf6195",
+      "computedHash": "a0ffb1420e28c615ca447f4c8c74f27da5b8668d725d3e27a83dcadcb8d7aa72",
+      "skillPath": "skills/subagent-driven-development/SKILL.md",
+      "source": "obra/superpowers",
       "sourceType": "github"
     }
   },

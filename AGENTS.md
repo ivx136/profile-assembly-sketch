@@ -17,7 +17,7 @@
    - **Spesifikasi Default Worker (Terkunci)**:
      - **Agy (`antigravity`, local `main`)**: satu-satunya Orchestrator dan pemegang kendali `src/dev_profile_assembly/main.rb`, `TASKS.md`, `LESSONS.md`, `DECISIONS.md`, `tests/sketchup_smoke/run_all.rb`, serta verifikasi live **SketchUp Desktop MCP**.
      - **Codex (`codex`, `gpt-6.3-astra`, worktree)**: `reasoningEffort: "xhigh"` untuk `[CODEX-3D]`, `reasoningEffort: "high"` untuk QA/Review.
-     - **Pi (`pi`, `kenari/deepseek-v4-1-flash-1214`, `thinking: "max"`, worktree)**: untuk `[PI-BUILDER]`, unit test, dan revisi.
+     - **Pi (`pi`, `kenari/deepseek-v4-1-flash-1214`, worktree)**: untuk `[PI-BUILDER]`, unit test, dan revisi. Pecah tugas Pi menjadi **hingga 5 agent Pi paralel tanpa bentrok file** (`thinking: "high"` default; `"max"` hanya bila desain inti sangat kompleks): misal 1 Lead (`src/` + integrasi akhir, RuboCop, uji ASC/DESC, commit) + 4 subagent paralel dengan file terpisah (helper/stub, unit test core/happy-path, unit test edge/fail-fast, unit test compat/integrasi; atau pecah modul `src/` independen) agar tiap agent hanya menulis ~200–350 baris dan selesai dalam hitungan menit.
    - **Guard Anti Infinite Loop**: Komunikasi otomatis antar-thread (`Codex ↔ Pi`) dibatasi **maksimal 2x roundtrip per ticket** sebelum wajib lapor balik ke Agy.
    - **Larangan Keras Worker Worktree (`codex` & `pi`)**:
      - **DILARANG** menyentuh file berikut di dalam worktree:
