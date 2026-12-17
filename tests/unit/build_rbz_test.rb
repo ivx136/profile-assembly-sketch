@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'minitest/autorun'
+require 'digest'
 require 'fileutils'
 require 'pathname'
 require 'set'
@@ -18,6 +19,8 @@ class BuildRbzTest < Minitest::Test
   PROJECT_ROOT = File.expand_path('../..', __dir__)
   PROJECT_SRC = File.join(PROJECT_ROOT, 'src').freeze
   PDF_RELATIVE = 'dev_profile_assembly/assets/icons/profile_assembly.pdf'
+  MAIN_RELATIVE = 'dev_profile_assembly/main.rb'
+  TEXT_EXTENSIONS = %w[.rb .html .svg .css .js .json .txt .md].freeze
 
   def setup
     @tmpdir = Dir.mktmpdir('build-rbz-test')
@@ -37,13 +40,14 @@ class BuildRbzTest < Minitest::Test
     names = entries.map { |entry| entry[:name] }
     assert_equal names.uniq, names
     assert_includes names, 'dev_profile_assembly.rb'
+    assert_includes names, MAIN_RELATIVE
     assert names.none? { |name| name.start_with?('src/') }
 
     expected = source_entries(PROJECT_SRC)
     assert_equal expected.keys.sort, names.sort
     entries.each do |entry|
       source_path = expected.fetch(entry[:name])
-      expected_bytes = File.binread(source_path)
+      expected_bytes = expected_packaged_bytes(source_path, entry[:name])
       assert_equal expected_bytes, entry[:data], "Byte mismatch for #{entry[:name]}"
       assert_equal Zlib.crc32(expected_bytes), entry[:crc32]
       assert_equal expected_bytes.bytesize, entry[:uncompressed_size]
@@ -92,6 +96,38 @@ class BuildRbzTest < Minitest::Test
     refute Dir.exist?(@tmpdir) && !Dir.children(@tmpdir).empty?
   end
 
+  def test_text_line_endings_are_normalized_for_cross_platform_parity
+    lf_src = copy_src('line-lf')
+    crlf_src = copy_src('line-crlf')
+    normalize_fixture_line_endings(lf_src, "\n")
+    normalize_fixture_line_endings(crlf_src, "\r\n")
+
+    main_path = File.join(crlf_src, MAIN_RELATIVE)
+    assert_includes File.binread(main_path), "\r\n"
+    pdf_before = File.binread(File.join(crlf_src, PDF_RELATIVE))
+    refute_includes pdf_before, "\r\n"
+
+    lf_archive = Packager.build(src_dir: lf_src, output_dir: File.join(@tmpdir, 'out-lf'))
+    crlf_archive = Packager.build(
+      src_dir: crlf_src, output_dir: File.join(@tmpdir, 'out-crlf-lines')
+    )
+
+    lf_bytes = File.binread(lf_archive)
+    crlf_bytes = File.binread(crlf_archive)
+    assert_equal lf_bytes, crlf_bytes
+    assert_equal Digest::SHA256.digest(lf_bytes), Digest::SHA256.digest(crlf_bytes)
+
+    entries = Packager.verify_rbz(crlf_archive)
+    entries.each do |entry|
+      next unless text_extension?(entry[:name])
+
+      refute_includes entry[:data], "\r\n", "CRLF leaked into #{entry[:name]}"
+    end
+
+    pdf = entries.find { |entry| entry[:name] == PDF_RELATIVE }
+    assert_equal pdf_before, pdf[:data]
+  end
+
   def test_preflight_rejects_pdf_with_crlf
     src = copy_src('crlf')
     pdf_path = File.join(src, PDF_RELATIVE)
@@ -121,17 +157,48 @@ class BuildRbzTest < Minitest::Test
   end
 
   def test_preflight_rejects_sketchup_require_with_rb_extension
-    src = copy_src('require-rb')
-    main_path = File.join(src, 'dev_profile_assembly', 'main.rb')
+    require_statements = [
+      "Sketchup.require 'dev_profile_assembly/core/builder.rb'",
+      'Sketchup.require "dev_profile_assembly/core/builder.rb"',
+      'Sketchup.require %q(dev_profile_assembly/core/builder.rb)'
+    ]
+
+    require_statements.each_with_index do |statement, index|
+      src = copy_src("require-rb-#{index}")
+      main_path = File.join(src, MAIN_RELATIVE)
+      File.open(main_path, 'ab') do |file|
+        file.write(<<~RUBY)
+
+          module DevName
+            module ProfileAssembly
+              #{statement}
+            end
+          end
+        RUBY
+      end
+
+      error = assert_raises(PreflightError) do
+        Packager.build(src_dir: src, output_dir: File.join(@tmpdir, "out-require-#{index}"))
+      end
+      assert_match(/Sketchup\.require/i, error.message)
+      assert_match(/\.rb/, error.message)
+    end
+  end
+
+  def test_preflight_ignores_commented_sketchup_require_with_rb_extension
+    src = copy_src('require-commented')
+    main_path = File.join(src, MAIN_RELATIVE)
     File.open(main_path, 'ab') do |file|
-      file.write("\nSketchup.require 'dev_profile_assembly/core/builder.rb'\n")
+      file.write(<<~RUBY)
+
+        # Sketchup.require 'dev_profile_assembly/old.rb'
+        # Sketchup.require %q(dev_profile_assembly/legacy.rb)
+      RUBY
     end
 
-    error = assert_raises(PreflightError) do
-      Packager.build(src_dir: src, output_dir: File.join(@tmpdir, 'out-require'))
-    end
-    assert_match(/Sketchup\.require/i, error.message)
-    assert_match(/\.rb/, error.message)
+    archive = Packager.build(src_dir: src, output_dir: File.join(@tmpdir, 'out-commented'))
+    assert File.file?(archive)
+    refute_empty Packager.verify_rbz(archive)
   end
 
   def test_preflight_rejects_root_without_sketchup_extension_registration
@@ -152,11 +219,31 @@ class BuildRbzTest < Minitest::Test
     assert_match(/SketchupExtension/, error.message)
   end
 
+  def test_preflight_ignores_commented_root_registration_markers
+    src = copy_src('commented-root-registration')
+    root_path = File.join(src, 'dev_profile_assembly.rb')
+    File.write(root_path, <<~RUBY)
+      # frozen_string_literal: true
+
+      # ex = SketchupExtension.new('Profile Assembly', 'dev_profile_assembly/main')
+      # Sketchup.register_extension(ex, true)
+      module DevName
+        module ProfileAssembly
+        end
+      end
+    RUBY
+
+    error = assert_raises(PreflightError) do
+      Packager.build(src_dir: src, output_dir: File.join(@tmpdir, 'out-commented-root'))
+    end
+    assert_match(/SketchupExtension/, error.message)
+  end
+
   def test_preflight_rejects_root_with_non_registration_logic
     src = copy_src('root-logic')
     root_path = File.join(src, 'dev_profile_assembly.rb')
     File.open(root_path, 'ab') do |file|
-      file.write("\n# model.start_operation('Bad', true)\nmodel.start_operation('Bad', true)\n")
+      file.write("\n# comment is ignored\nFile.read(File.join(__dir__, 'x'))\n")
     end
 
     error = assert_raises(PreflightError) do
@@ -165,13 +252,27 @@ class BuildRbzTest < Minitest::Test
     assert_match(/non-registration/i, error.message)
   end
 
+  def test_preflight_rejects_root_support_path_with_rb_extension
+    src = copy_src('root-rb-support')
+    root_path = File.join(src, 'dev_profile_assembly.rb')
+    content = File.read(root_path)
+    updated = content.sub("'dev_profile_assembly/main'", "'dev_profile_assembly/main.rb'")
+    refute_equal content, updated
+    File.write(root_path, updated)
+
+    error = assert_raises(PreflightError) do
+      Packager.build(src_dir: src, output_dir: File.join(@tmpdir, 'out-root-rb'))
+    end
+    assert_match(/support path must omit \.rb/i, error.message)
+  end
+
   def test_preflight_rejects_missing_root_version
     src = copy_src('missing-version')
     root_path = File.join(src, 'dev_profile_assembly.rb')
-    File.write(
-      root_path,
-      File.read(root_path).sub(/\.version\s*=\s*['"][^'"]+['"]/, '# version removed')
-    )
+    content = File.read(root_path)
+    updated = content.gsub(/^\s*ex\.version.*\r?\n/, '')
+    refute_equal content, updated
+    File.write(root_path, updated)
 
     error = assert_raises(PreflightError) do
       Packager.build(src_dir: src, output_dir: File.join(@tmpdir, 'out-version'))
@@ -190,6 +291,36 @@ class BuildRbzTest < Minitest::Test
     assert_match(/DevName::ProfileAssembly/, error.message)
   end
 
+  def test_preflight_rejects_separate_declarations_outside_namespace
+    bad_sources = [
+      <<~RUBY,
+        module DevName
+          module ProfileAssembly
+          end
+        end
+        class Leak; end
+      RUBY
+      <<~RUBY
+        module DevName
+          class Leak; end
+          module ProfileAssembly
+          end
+        end
+      RUBY
+    ]
+
+    bad_sources.each_with_index do |source, index|
+      src = copy_src("leak-namespace-#{index}")
+      bad_file = File.join(src, 'dev_profile_assembly', 'core', 'leak.rb')
+      File.write(bad_file, source)
+
+      error = assert_raises(PreflightError) do
+        Packager.build(src_dir: src, output_dir: File.join(@tmpdir, "out-leak-#{index}"))
+      end
+      assert_match(/DevName::ProfileAssembly/, error.message)
+    end
+  end
+
   def test_preflight_rejects_file_outside_expected_zip_layout
     src = copy_src('bad-layout')
     File.write(File.join(src, 'stray.rb'), "# frozen_string_literal: true\n")
@@ -199,16 +330,41 @@ class BuildRbzTest < Minitest::Test
     end
   end
 
+  def test_preflight_rejects_missing_main_entry_point
+    root_only = File.join(@tmpdir, 'src-root-only')
+    FileUtils.mkdir_p(root_only)
+    FileUtils.cp(
+      File.join(PROJECT_SRC, 'dev_profile_assembly.rb'),
+      File.join(root_only, 'dev_profile_assembly.rb')
+    )
+
+    error = assert_raises(PreflightError) do
+      Packager.build(src_dir: root_only, output_dir: File.join(@tmpdir, 'out-main-empty'))
+    end
+    assert_match(/main\.rb|support entry/i, error.message)
+
+    src = copy_src('missing-main')
+    File.delete(File.join(src, MAIN_RELATIVE))
+    error = assert_raises(PreflightError) do
+      Packager.build(src_dir: src, output_dir: File.join(@tmpdir, 'out-main-missing'))
+    end
+    assert_match(/main\.rb|support entry/i, error.message)
+  end
+
   def test_preflight_rejects_forbidden_development_files
     forbidden_paths = [
       'dev_profile_assembly/.DS_Store',
       'dev_profile_assembly/assets/Thumbs.db',
+      'dev_profile_assembly/Assets/Thumbs.DB',
       'dev_profile_assembly/debug.log',
       'dev_profile_assembly/core/old.bak',
       'dev_profile_assembly/stale.rbz',
       'dev_profile_assembly/tests/dummy.txt',
+      'dev_profile_assembly/Tests/dummy.txt',
       'dev_profile_assembly/.tmp/scratch.txt',
-      'dev_profile_assembly/.git/config'
+      'dev_profile_assembly/.TMP/scratch.txt',
+      'dev_profile_assembly/.git/config',
+      'dev_profile_assembly/.GIT/config'
     ]
 
     forbidden_paths.each_with_index do |relative_path, index|
@@ -230,10 +386,11 @@ class BuildRbzTest < Minitest::Test
     archive = Packager.build(src_dir: PROJECT_SRC, output_dir: @tmpdir)
     bytes = File.binread(archive).b
     central_offset = central_directory_offset(bytes)
-    original_crc = bytes.byteslice(14, 4).unpack1('V')
+    local_offset = first_entry_local_offset(bytes)
+    original_crc = bytes.byteslice(local_offset + 14, 4).unpack1('V')
     corrupted_crc = original_crc ^ 0xFFFFFFFF
 
-    bytes[14, 4] = [corrupted_crc].pack('V')
+    bytes[local_offset + 14, 4] = [corrupted_crc].pack('V')
     bytes[central_offset + 16, 4] = [corrupted_crc].pack('V')
 
     corrupted_path = File.join(@tmpdir, 'corrupted-crc.rbz')
@@ -246,14 +403,33 @@ class BuildRbzTest < Minitest::Test
   def test_verify_rejects_corrupted_compressed_payload
     archive = Packager.build(src_dir: PROJECT_SRC, output_dir: @tmpdir)
     bytes = File.binread(archive).b
-    name_length = bytes.byteslice(26, 2).unpack1('v')
-    payload_offset = 30 + name_length
+    local_offset = first_entry_local_offset(bytes)
+    name_length = bytes.byteslice(local_offset + 26, 2).unpack1('v')
+    payload_offset = local_offset + 30 + name_length
     bytes.setbyte(payload_offset, bytes.getbyte(payload_offset) ^ 0xFF)
 
     corrupted_path = File.join(@tmpdir, 'corrupted-payload.rbz')
     File.binwrite(corrupted_path, bytes)
 
     assert_raises(VerificationError) { Packager.verify_rbz(corrupted_path) }
+  end
+
+  def test_verify_rejects_corrupted_uncompressed_size_in_both_headers
+    archive = Packager.build(src_dir: PROJECT_SRC, output_dir: @tmpdir)
+    bytes = File.binread(archive).b
+    central_offset = central_directory_offset(bytes)
+    local_offset = first_entry_local_offset(bytes)
+    original_size = bytes.byteslice(local_offset + 22, 4).unpack1('V')
+    corrupted_size = original_size + 1
+
+    bytes[local_offset + 22, 4] = [corrupted_size].pack('V')
+    bytes[central_offset + 24, 4] = [corrupted_size].pack('V')
+
+    corrupted_path = File.join(@tmpdir, 'corrupted-usize.rbz')
+    File.binwrite(corrupted_path, bytes)
+
+    error = assert_raises(VerificationError) { Packager.verify_rbz(corrupted_path) }
+    assert_match(/Uncompressed size mismatch/i, error.message)
   end
 
   def test_verify_rejects_truncated_archive
@@ -265,6 +441,32 @@ class BuildRbzTest < Minitest::Test
     assert_raises(VerificationError) { Packager.verify_rbz(truncated_path) }
   end
 
+  def test_verify_rejects_trailing_bytes_after_eocd
+    archive = Packager.build(src_dir: PROJECT_SRC, output_dir: @tmpdir)
+    trailing_path = File.join(@tmpdir, 'trailing.rbz')
+    File.binwrite(trailing_path, File.binread(archive) + 'TRAILING')
+
+    assert_raises(VerificationError) { Packager.verify_rbz(trailing_path) }
+  end
+
+  def test_verify_rejects_unsupported_or_missing_utf8_flags
+    archive = Packager.build(src_dir: PROJECT_SRC, output_dir: @tmpdir)
+    original = File.binread(archive).b
+    central_offset = central_directory_offset(original)
+    local_offset = first_entry_local_offset(original)
+
+    [0x0001, 0x0000].each do |flags|
+      bytes = original.dup
+      bytes[local_offset + 6, 2] = [flags].pack('v')
+      bytes[central_offset + 8, 2] = [flags].pack('v')
+      path = File.join(@tmpdir, "flags-#{flags}.rbz")
+      File.binwrite(path, bytes)
+
+      error = assert_raises(VerificationError) { Packager.verify_rbz(path) }
+      assert_match(/Unsupported ZIP flags/i, error.message)
+    end
+  end
+
   def test_verify_rejects_path_traversal_entry
     archive_path = File.join(@tmpdir, 'traversal.rbz')
     File.binwrite(
@@ -273,6 +475,22 @@ class BuildRbzTest < Minitest::Test
         [
           ['dev_profile_assembly.rb', "module DevName; end\n"],
           ['dev_profile_assembly/../evil.rb', "puts 'evil'\n"]
+        ]
+      )
+    )
+
+    error = assert_raises(VerificationError) { Packager.verify_rbz(archive_path) }
+    assert_match(/Unsafe ZIP entry path/i, error.message)
+  end
+
+  def test_verify_rejects_leading_slash_entry
+    archive_path = File.join(@tmpdir, 'leading-slash.rbz')
+    File.binwrite(
+      archive_path,
+      raw_zip_bytes(
+        [
+          ['/dev_profile_assembly.rb', "module DevName; end\n"],
+          [MAIN_RELATIVE, "module DevName; end\n"]
         ]
       )
     )
@@ -297,7 +515,95 @@ class BuildRbzTest < Minitest::Test
     assert_match(/Duplicate ZIP entry/i, error.message)
   end
 
+  def test_verify_rejects_case_insensitive_duplicate_entries
+    archive_path = File.join(@tmpdir, 'duplicate-case.rbz')
+    File.binwrite(
+      archive_path,
+      raw_zip_bytes(
+        [
+          ['dev_profile_assembly.rb', "module DevName; end\n"],
+          [MAIN_RELATIVE, "module DevName; end\n"],
+          ['dev_profile_assembly/MAIN.rb', "module DevName; end\n"]
+        ]
+      )
+    )
+
+    error = assert_raises(VerificationError) { Packager.verify_rbz(archive_path) }
+    assert_match(/Duplicate ZIP entry \(case-insensitive\)/i, error.message)
+  end
+
+  def test_build_archive_rejects_case_insensitive_duplicate_names
+    error = assert_raises(PreflightError) do
+      Packager.build_archive(
+        [
+          { name: MAIN_RELATIVE, data: "module DevName; end\n" },
+          { name: 'dev_profile_assembly/MAIN.rb', data: "module DevName; end\n" }
+        ]
+      )
+    end
+    assert_match(/Duplicate ZIP entry \(case-insensitive\)/i, error.message)
+  end
+
+  def test_verify_rejects_archive_missing_main_entry
+    archive_path = File.join(@tmpdir, 'missing-main.rbz')
+    File.binwrite(
+      archive_path,
+      raw_zip_bytes(
+        [
+          ['dev_profile_assembly.rb', "module DevName; end\n"],
+          ['dev_profile_assembly/core/builder.rb', "module DevName; end\n"]
+        ]
+      )
+    )
+
+    error = assert_raises(VerificationError) { Packager.verify_rbz(archive_path) }
+    assert_match(/main\.rb|support entry/i, error.message)
+  end
+
+  def test_verify_accepts_main_rbe_entry_point
+    archive_path = File.join(@tmpdir, 'main-rbe.rbz')
+    File.binwrite(
+      archive_path,
+      raw_zip_bytes(
+        [
+          ['dev_profile_assembly.rb', "module DevName; end\n"],
+          ['dev_profile_assembly/main.rbe', 'encrypted']
+        ]
+      )
+    )
+
+    entries = Packager.verify_rbz(archive_path)
+    assert_includes entries.map { |entry| entry[:name] }, 'dev_profile_assembly/main.rbe'
+  end
+
+  def test_atomic_build_preserves_existing_target_when_rename_fails
+    out = File.join(@tmpdir, 'atomic')
+    target = Packager.build(src_dir: PROJECT_SRC, output_dir: out)
+    original = File.binread(target)
+
+    with_failing_file_rename(Errno::EACCES.new('injected rename failure')) do
+      error = assert_raises(Errno::EACCES) do
+        Packager.build(src_dir: PROJECT_SRC, output_dir: out)
+      end
+      assert_match(/injected rename failure/i, error.message)
+    end
+
+    assert_equal original, File.binread(target)
+    assert_equal ['dev_profile_assembly-v0.1.0.rbz'], Dir.children(out)
+  end
+
   private
+
+  def with_failing_file_rename(error)
+    singleton = File.singleton_class
+    alias_name = :__rbz_original_rename
+    singleton.send(:alias_method, alias_name, :rename)
+    singleton.send(:define_method, :rename) { |*_args| raise error }
+    yield
+  ensure
+    singleton.send(:alias_method, :rename, alias_name)
+    singleton.send(:remove_method, alias_name)
+  end
 
   def copy_src(name)
     destination = File.join(@tmpdir, "src-#{name}")
@@ -314,9 +620,39 @@ class BuildRbzTest < Minitest::Test
     end
   end
 
+  def expected_packaged_bytes(source_path, zip_name)
+    raw = File.binread(source_path)
+    return raw unless text_extension?(zip_name)
+
+    raw.gsub("\r\n", "\n")
+  end
+
+  def text_extension?(name)
+    TEXT_EXTENSIONS.include?(File.extname(name).downcase)
+  end
+
+  def text_files(src_dir)
+    root = Pathname.new(File.expand_path(src_dir))
+    Dir.glob(File.join(root.to_s, '**', '*')).select do |path|
+      File.file?(path) && text_extension?(path)
+    end
+  end
+
+  def normalize_fixture_line_endings(src_dir, newline)
+    text_files(src_dir).each do |path|
+      data = File.binread(path).gsub("\r\n", "\n")
+      File.binwrite(path, newline == "\n" ? data : data.gsub("\n", newline))
+    end
+  end
+
   def central_directory_offset(bytes)
     eocd = bytes.byteslice(bytes.bytesize - 22, 22).unpack('VvvvvVVv')
     eocd[6]
+  end
+
+  def first_entry_local_offset(bytes)
+    central_offset = central_directory_offset(bytes)
+    bytes.byteslice(central_offset + 42, 4).unpack1('V')
   end
 
   def raw_zip_bytes(entries)
