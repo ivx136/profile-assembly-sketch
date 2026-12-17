@@ -203,7 +203,7 @@ unless defined?(Sketchup) && Sketchup.respond_to?(:require)
   end
 end
 
-unless defined?(Sketchup::Model)
+unless defined?(Sketchup::Model) && Sketchup::Model.method_defined?(:definitions)
   module Sketchup
     class Vertex
       attr_reader :position
@@ -1258,5 +1258,226 @@ class ComponentPlacerTest < Minitest::Test
     assert_equal layer_calls_before, model.layers.add_calls.size
     assert_equal 3, entities.groups.size
     assert_no_side_effects(model)
+  end
+
+  def test_parametric_reuse_rejects_mutated_geometry_metadata_mismatch_and_reuses_suffixed_after_gap
+    model = Sketchup::Model.new
+    spec60 = ComponentMemberSpec.new(
+      member_name: 'Post60',
+      source_type: 'parametric_box',
+      width_mm: 60.0,
+      depth_mm: 60.0,
+      height_mm: 900.0
+    )
+
+    # Case 1: Mutated geometry (120 mm box carrying stale 60 mm metadata) must NOT be reused
+    mutated_def = model.definitions.add('PA_Box_60.00x60.00x900.00')
+    ComponentPlacer.send(:build_box, mutated_def.entities, 120.0.mm.to_f, 60.0.mm.to_f, 900.0.mm.to_f)
+    ComponentPlacer.send(:write_definition_metadata, mutated_def, spec60)
+
+    e1 = Sketchup::Entities.new
+    r1 = ComponentPlacer.build_into(e1, model, [station], spec60)
+    assert_equal 'PA_Box_60.00x60.00x900.00_1', r1[:definition_name]
+    reused_def = r1[:group].entities.instances.first.definition
+    refute_same mutated_def, reused_def
+
+    # Case 2: Base name freed (gap) while _1 still matches -> must reuse _1 without creating a duplicate
+    model.definitions.remove(mutated_def)
+    defs_before = model.definitions.size
+    e2 = Sketchup::Entities.new
+    r2 = ComponentPlacer.build_into(e2, model, [station], spec60)
+    assert_equal 'PA_Box_60.00x60.00x900.00_1', r2[:definition_name]
+    assert_same reused_def, r2[:group].entities.instances.first.definition
+    assert_equal defs_before, model.definitions.size
+
+    # Case 3: Matching geometry but mismatched width_mm metadata -> must NOT be reused
+    reused_def.attribute_dictionary('DevName_ProfileAssembly', false)['width_mm'] = 80.0
+    e3 = Sketchup::Entities.new
+    r3 = ComponentPlacer.build_into(e3, model, [station], spec60)
+    assert_equal 'PA_Box_60.00x60.00x900.00', r3[:definition_name]
+    refute_same reused_def, r3[:group].entities.instances.first.definition
+    assert_no_side_effects(model)
+  end
+
+  def test_parametric_reuse_rejects_shape_swap_tapered_total_width_and_corrupt_vertices
+    model = Sketchup::Model.new
+    box_spec = ComponentMemberSpec.new(
+      member_name: 'Box80',
+      source_type: 'parametric_box',
+      width_mm: 80.0,
+      depth_mm: 80.0,
+      height_mm: 1000.0
+    )
+    cyl_spec = ComponentMemberSpec.new(
+      member_name: 'Cyl80x40',
+      source_type: 'parametric_cylinder',
+      width_mm: 80.0,
+      depth_mm: 40.0,
+      height_mm: 1000.0
+    )
+
+    # 1. Cylinder geometry carrying box metadata with identical bounds -> must NOT be reused
+    cyl_as_box = model.definitions.add('PA_Box_80.00x80.00x1000.00')
+    ComponentPlacer.send(:build_cylinder, cyl_as_box.entities, 80.0.mm.to_f, 80.0.mm.to_f, 1000.0.mm.to_f)
+    ComponentPlacer.send(:write_definition_metadata, cyl_as_box, box_spec)
+    r1 = ComponentPlacer.build_into(Sketchup::Entities.new, model, [station], box_spec)
+    refute_same cyl_as_box, r1[:group].entities.instances.first.definition
+    model.definitions.remove(r1[:group].entities.instances.first.definition)
+    model.definitions.remove(cyl_as_box)
+
+    # 2. Box geometry carrying cylinder metadata with identical bounds -> must NOT be reused
+    box_as_cyl = model.definitions.add('PA_Cyl_80.00x40.00x1000.00')
+    ComponentPlacer.send(:build_box, box_as_cyl.entities, 80.0.mm.to_f, 40.0.mm.to_f, 1000.0.mm.to_f)
+    ComponentPlacer.send(:write_definition_metadata, box_as_cyl, cyl_spec)
+    r2 = ComponentPlacer.build_into(Sketchup::Entities.new, model, [station], cyl_spec)
+    refute_same box_as_cyl, r2[:group].entities.instances.first.definition
+    model.definitions.remove(r2[:group].entities.instances.first.definition)
+    model.definitions.remove(box_as_cyl)
+
+    # 3. Tapered box (top shrunk 50%, bounds still identical) -> must NOT be reused
+    tapered_box = model.definitions.add('PA_Box_80.00x80.00x1000.00')
+    hw = 40.0.mm.to_f
+    ht = 20.0.mm.to_f
+    hh = 1000.0.mm.to_f
+    bot = [
+      Geom::Point3d.new(-hw, -hw, 0.0), Geom::Point3d.new(hw, -hw, 0.0),
+      Geom::Point3d.new(hw, hw, 0.0), Geom::Point3d.new(-hw, hw, 0.0)
+    ]
+    top = [
+      Geom::Point3d.new(-ht, -ht, hh), Geom::Point3d.new(ht, -ht, hh),
+      Geom::Point3d.new(ht, ht, hh), Geom::Point3d.new(-ht, ht, hh)
+    ]
+    tapered_box.entities.add_face(bot.reverse)
+    tapered_box.entities.add_face(top)
+    4.times do |idx|
+      nxt = (idx + 1) % 4
+      tapered_box.entities.add_face([bot[idx], bot[nxt], top[nxt], top[idx]])
+    end
+    ComponentPlacer.send(:write_definition_metadata, tapered_box, box_spec)
+    r3 = ComponentPlacer.build_into(Sketchup::Entities.new, model, [station], box_spec)
+    refute_same tapered_box, r3[:group].entities.instances.first.definition
+    model.definitions.remove(r3[:group].entities.instances.first.definition)
+    model.definitions.remove(tapered_box)
+
+    # 4. Total width 80.04 mm (0.04 mm = 0.00157" > 0.001" total delta) -> must NOT be reused
+    wide_box = model.definitions.add('PA_Box_80.00x80.00x1000.00')
+    ComponentPlacer.send(:build_box, wide_box.entities, 80.04.mm.to_f, 80.0.mm.to_f, 1000.0.mm.to_f)
+    ComponentPlacer.send(:write_definition_metadata, wide_box, box_spec)
+    r4 = ComponentPlacer.build_into(Sketchup::Entities.new, model, [station], box_spec)
+    refute_same wide_box, r4[:group].entities.instances.first.definition
+    model.definitions.remove(r4[:group].entities.instances.first.definition)
+    model.definitions.remove(wide_box)
+
+    # 5. Modified elliptical cylinder (top ring scaled 50%) -> must NOT be reused
+    tapered_cyl = model.definitions.add('PA_Cyl_80.00x40.00x1000.00')
+    bot_ring = ComponentPlacer.send(:ring_points, 40.0.mm.to_f, 20.0.mm.to_f, 0.0)
+    top_ring = ComponentPlacer.send(:ring_points, 20.0.mm.to_f, 10.0.mm.to_f, hh)
+    tapered_cyl.entities.add_face(bot_ring.reverse)
+    tapered_cyl.entities.add_face(top_ring)
+    bot_ring.size.times do |idx|
+      nxt = (idx + 1) % bot_ring.size
+      tapered_cyl.entities.add_face([bot_ring[idx], bot_ring[nxt], top_ring[nxt], top_ring[idx]])
+    end
+    ComponentPlacer.send(:write_definition_metadata, tapered_cyl, cyl_spec)
+    r5 = ComponentPlacer.build_into(Sketchup::Entities.new, model, [station], cyl_spec)
+    refute_same tapered_cyl, r5[:group].entities.instances.first.definition
+    model.definitions.remove(r5[:group].entities.instances.first.definition)
+    model.definitions.remove(tapered_cyl)
+
+    # 6. Defensiveness: empty face vertices, nil vertex, nil position, and NaN vertex coordinates reject safely
+    [
+      nil,
+      Sketchup::Vertex.new(nil),
+      Sketchup::Vertex.new(Geom::Point3d.new(Float::NAN, 0.0, 0.0))
+    ].each do |bad_vertex|
+      bad_def = model.definitions.add('PA_Box_80.00x80.00x1000.00')
+      ComponentPlacer.send(:build_box, bad_def.entities, 80.0.mm.to_f, 80.0.mm.to_f, 1000.0.mm.to_f)
+      ComponentPlacer.send(:write_definition_metadata, bad_def, box_spec)
+      bad_def.entities.faces.first.vertices[0] = bad_vertex
+      refute ComponentPlacer.send(:reusable_definition?, bad_def, box_spec)
+      model.definitions.remove(bad_def)
+    end
+
+    # 7. Reversed normals (cap, side, or all faces) on box & cylinder must NOT be reused
+    [
+      [box_spec, :build_box, 80.0, 80.0, 1000.0, 'PA_Box_80.00x80.00x1000.00'],
+      [cyl_spec, :build_cylinder, 80.0, 40.0, 1000.0, 'PA_Cyl_80.00x40.00x1000.00']
+    ].each do |spec_item, builder_method, w_mm, d_mm, h_mm, base_name|
+      %i[cap side all].each do |mode|
+        flipped_def = model.definitions.add(base_name)
+        ComponentPlacer.send(builder_method, flipped_def.entities, w_mm.mm.to_f, d_mm.mm.to_f, h_mm.mm.to_f)
+        ComponentPlacer.send(:write_definition_metadata, flipped_def, spec_item)
+
+        good_def = model.definitions.add("#{base_name}_1")
+        ComponentPlacer.send(builder_method, good_def.entities, w_mm.mm.to_f, d_mm.mm.to_f, h_mm.mm.to_f)
+        ComponentPlacer.send(:write_definition_metadata, good_def, spec_item)
+
+        faces = flipped_def.entities.faces
+        case mode
+        when :cap
+          faces.find { |f| f.normal.z.abs > 0.9 }.reverse!
+        when :side
+          faces.find { |f| f.normal.z.abs < 0.1 }.reverse!
+        when :all
+          faces.each(&:reverse!)
+        end
+
+        res_flip = ComponentPlacer.build_into(Sketchup::Entities.new, model, [station], spec_item)
+        assert_same good_def, res_flip[:group].entities.instances.first.definition,
+                    "Expected #{base_name} with reversed #{mode} normal(s) to fall back to valid _1"
+        model.definitions.remove(flipped_def)
+        model.definitions.remove(good_def)
+      end
+    end
+
+    empty_face_def = model.definitions.add('PA_Box_80.00x80.00x1000.00')
+    ComponentPlacer.send(:build_box, empty_face_def.entities, 80.0.mm.to_f, 80.0.mm.to_f, 1000.0.mm.to_f)
+    ComponentPlacer.send(:write_definition_metadata, empty_face_def, box_spec)
+    empty_face_def.entities.faces.first.vertices.clear
+    refute ComponentPlacer.send(:reusable_definition?, empty_face_def, box_spec)
+    model.definitions.remove(empty_face_def)
+
+    assert_no_side_effects(model)
+  end
+
+  def test_parametric_reuse_ignores_non_canonical_suffixes_and_picks_smallest_deterministically
+    spec = ComponentMemberSpec.new(
+      member_name: 'PostCanonical',
+      source_type: 'parametric_box',
+      width_mm: 50.0,
+      depth_mm: 50.0,
+      height_mm: 800.0
+    )
+    base = 'PA_Box_50.00x50.00x800.00'
+
+    [
+      %w[_0 _01 _10 _2 _1],
+      %w[_10 _01 _2 _0],
+      %w[_2 _10 _0 _01]
+    ].each do |order|
+      model = Sketchup::Model.new
+      order.each do |suffix|
+        defn = Sketchup::ComponentDefinition.new("#{base}#{suffix}")
+        ComponentPlacer.send(:build_box, defn.entities, 50.0.mm.to_f, 50.0.mm.to_f, 800.0.mm.to_f)
+        ComponentPlacer.send(:write_definition_metadata, defn, spec)
+        model.definitions.register(defn)
+      end
+
+      res = ComponentPlacer.build_into(Sketchup::Entities.new, model, [station], spec)
+      expected = order.include?('_1') ? "#{base}_1" : "#{base}_2"
+      assert_equal expected, res[:definition_name]
+    end
+
+    # Only _0 and _01 present -> neither is canonical, so base definition is created fresh
+    model_non_canon = Sketchup::Model.new
+    %w[_0 _01].each do |suffix|
+      defn = Sketchup::ComponentDefinition.new("#{base}#{suffix}")
+      ComponentPlacer.send(:build_box, defn.entities, 50.0.mm.to_f, 50.0.mm.to_f, 800.0.mm.to_f)
+      ComponentPlacer.send(:write_definition_metadata, defn, spec)
+      model_non_canon.definitions.register(defn)
+    end
+    res_fresh = ComponentPlacer.build_into(Sketchup::Entities.new, model_non_canon, [station], spec)
+    assert_equal base, res_fresh[:definition_name]
+    assert_no_side_effects(model_non_canon)
   end
 end

@@ -309,6 +309,24 @@ class SpanBuilderTest < Minitest::Test
     end
   end
 
+  def test_non_finite_interval_right_raises_before_mutation
+    valid_interval = sample(pt(0, 0, 0), pt(500, 0, 0)).first
+    bad_vertical = Geometry::PathSampler::SpanInterval.new(
+      start_point: pt(500, 0, 0),
+      end_point: pt(500, 0, 600),
+      start_distance_in: 500.0.mm.to_f,
+      end_distance_in: 1100.0.mm.to_f,
+      segment_index: 1,
+      tangent: Geom::Vector3d.new(0.0, 0.0, 1.0),
+      right: Geom::Vector3d.new(Float::INFINITY, 0.0, 0.0),
+      up: Geom::Vector3d.new(0.0, 1.0, 0.0),
+      length_in: 600.0.mm.to_f
+    )
+    spec = Spec.new(span_type: 'custom_profile', profile_spec: Schema::ProfileSpec.new)
+    assert_raises(Geometry::GeometryError) { build([valid_interval, bad_vertical], spec) }
+    assert_empty @entities.groups
+  end
+
   private
 
   def capture_sweeps

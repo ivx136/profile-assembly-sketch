@@ -66,7 +66,16 @@ module DevName
             def valid_interval?(interval)
               interval.is_a?(PathSampler::SpanInterval) &&
                 finite_point?(interval.start_point) && finite_point?(interval.end_point) &&
-                interval.length_in.is_a?(Numeric) && interval.length_in.real? && interval.length_in.to_f.finite?
+                interval.length_in.is_a?(Numeric) && interval.length_in.real? && interval.length_in.to_f.finite? &&
+                valid_optional_right?(interval.right)
+            end
+
+            def valid_optional_right?(vector)
+              return true if vector.nil?
+
+              vector.is_a?(Geom::Vector3d) &&
+                [vector.x, vector.y, vector.z].all? { |coord| coord.is_a?(Numeric) && coord.real? && coord.to_f.finite? } &&
+                vector.length.to_f.finite?
             end
 
             def effective_profile(spec, angle)

@@ -24,6 +24,8 @@ module DevName
           'core/geometry/path_extractor.rb',
           'core/geometry/miter_sweep.rb',
           'core/geometry/path_sampler.rb',
+          'core/geometry/component_placer.rb',
+          'core/geometry/span_builder.rb',
           'core/builder.rb',
           'ui/dialog_controller.rb',
           'main.rb'
@@ -43,7 +45,8 @@ module DevName
           builder: test_builder(model, initial_entities, initial_defs),
           dialog_controller: test_dialog_controller(model, initial_entities, initial_defs),
           assembly_schema: test_assembly_schema(model, initial_entities, initial_defs),
-          path_sampler: test_path_sampler_and_build_into(model, initial_entities, initial_defs)
+          path_sampler: test_path_sampler_and_build_into(model, initial_entities, initial_defs),
+          component_and_span: test_component_placer_and_span_builder(model, initial_entities, initial_defs)
         }
         results[:all_passed] = results.values.all? { |section| section[:passed] }
         results
@@ -202,9 +205,9 @@ module DevName
 
         model.start_operation('Profile Assembly: Smoke Builder Path', true)
         path_edges = model.active_entities.add_edges(
-          Geom::Point3d.new(0, 0, 0),
-          Geom::Point3d.new(1500.mm, 0, 0),
-          Geom::Point3d.new(1500.mm, 1000.mm, 0)
+          Geom::Point3d.new(0, 0, 10_000.mm),
+          Geom::Point3d.new(1500.mm, 0, 10_000.mm),
+          Geom::Point3d.new(1500.mm, 1000.mm, 10_000.mm)
         )
         model.commit_operation
 
@@ -263,9 +266,9 @@ module DevName
 
         model.start_operation('Profile Assembly: Smoke Dialog Path', true)
         edges = model.active_entities.add_edges(
-          Geom::Point3d.new(0, 0, 0),
-          Geom::Point3d.new(1200.mm, 0, 0),
-          Geom::Point3d.new(1200.mm, 900.mm, 0)
+          Geom::Point3d.new(0, 0, 12_000.mm),
+          Geom::Point3d.new(1200.mm, 0, 12_000.mm),
+          Geom::Point3d.new(1200.mm, 900.mm, 12_000.mm)
         )
         model.commit_operation
         model.selection.clear
@@ -472,6 +475,209 @@ module DevName
 
         undo = verify_undo!(model, root_group, initial_entities, initial_defs, 'PathSamplerBuildInto')
         { passed: true, ramp_stations: upright_ramp.size, loop_spans: loop_spans.size, undo: undo }
+      end
+
+      def test_component_placer_and_span_builder(model, initial_entities, initial_defs)
+        geom = DevName::ProfileAssembly::Core::Geometry
+        sampler = geom::PathSampler
+        placer = geom::ComponentPlacer
+        span_builder = geom::SpanBuilder
+        path_cls = geom::PathData
+        geom_err = geom::GeometryError
+        comp_cls = DevName::ProfileAssembly::Core::Schema::ComponentMemberSpec
+        span_cls = DevName::ProfileAssembly::Core::Schema::SpanMemberSpec
+        prof_cls = DevName::ProfileAssembly::Core::Schema::ProfileSpec
+
+        straight = path_cls.new(
+          points: [Geom::Point3d.new(0, 0, 0), Geom::Point3d.new(2400.mm, 0, 0)],
+          closed: false,
+          segment_count: 1
+        )
+        l_path = path_cls.new(
+          points: [Geom::Point3d.new(0, 0, 0), Geom::Point3d.new(2000.mm, 0, 0), Geom::Point3d.new(2000.mm, 1500.mm, 0)],
+          closed: false,
+          segment_count: 2
+        )
+        ramp = path_cls.new(
+          points: [Geom::Point3d.new(0, 0, 0), Geom::Point3d.new(2000.mm, 0, 1000.mm), Geom::Point3d.new(2000.mm, 1500.mm, 1500.mm)],
+          closed: false,
+          segment_count: 2
+        )
+        loop_path = path_cls.new(
+          points: [
+            Geom::Point3d.new(0, 0, 0),
+            Geom::Point3d.new(2000.mm, 0, 0),
+            Geom::Point3d.new(2000.mm, 1500.mm, 0),
+            Geom::Point3d.new(0, 1500.mm, 0)
+          ],
+          closed: true,
+          segment_count: 4
+        )
+
+        # 1. Single outer transaction for ComponentPlacer + SpanBuilder (straight, L90, 3D ramp, closed loop)
+        root_group = nil
+        summary = {}
+        model.start_operation('Profile Assembly: Smoke M2-T3 ComponentPlacer & SpanBuilder', true)
+        begin
+          root_group = model.active_entities.add_group
+          root_group.name = 'Smoke M2-T3 Assembly Container'
+
+          # 1a. Fail-fast missing ComponentDefinition before any mutation to root_group
+          before_children = root_group.entities.size
+          missing_spec = comp_cls.new(
+            member_name: 'MissingPost',
+            source_type: 'definition',
+            definition_name: 'PA_NON_EXISTENT_DEF_SMOKE'
+          )
+          missing_stations = sampler.sample_stations(straight, missing_spec)
+          missing_raised = false
+          begin
+            placer.build_into(root_group.entities, model, missing_stations, missing_spec)
+          rescue geom_err
+            missing_raised = true
+          end
+          raise 'Missing definition did not fail-fast cleanly' unless missing_raised && root_group.entities.size == before_children
+
+          # 1b. ComponentPlacer: parametric_box (L90 + ramp upright_z true/false), parametric_cylinder (closed loop), and existing definition reuse
+          box_spec = comp_cls.new(
+            member_name: 'BoxPost',
+            source_type: 'parametric_box',
+            width_mm: 80.0,
+            depth_mm: 80.0,
+            height_mm: 1000.0,
+            spacing_mode: 'max_spacing',
+            spacing_mm: 1000.0,
+            upright_z: true
+          )
+          sloped_box_spec = comp_cls.new(
+            member_name: 'SlopedPost',
+            source_type: 'parametric_box',
+            width_mm: 80.0,
+            depth_mm: 80.0,
+            height_mm: 1000.0,
+            spacing_mode: 'fixed_spacing',
+            spacing_mm: 1000.0,
+            upright_z: false
+          )
+          cyl_spec = comp_cls.new(
+            member_name: 'CylPost',
+            source_type: 'parametric_cylinder',
+            width_mm: 60.0,
+            depth_mm: 60.0,
+            height_mm: 950.0,
+            spacing_mode: 'corners_only',
+            upright_z: true
+          )
+
+          st_l90 = sampler.sample_stations(l_path, box_spec)
+          st_ramp_up = sampler.sample_stations(ramp, box_spec)
+          st_ramp_sloped = sampler.sample_stations(ramp, sloped_box_spec)
+          st_loop = sampler.sample_stations(loop_path, cyl_spec)
+
+          r_box_l90 = placer.build_into(root_group.entities, model, st_l90, box_spec)
+          r_box_ramp = placer.build_into(root_group.entities, model, st_ramp_up, box_spec)
+          r_box_sloped = placer.build_into(root_group.entities, model, st_ramp_sloped, sloped_box_spec)
+          r_cyl_loop = placer.build_into(root_group.entities, model, st_loop, cyl_spec)
+
+          # Reuse valid existing definition created above via source_type: 'definition'
+          existing_def_spec = comp_cls.new(
+            member_name: 'ExistingDefPost',
+            source_type: 'definition',
+            definition_name: r_box_l90[:definition_name],
+            spacing_mode: 'max_spacing',
+            spacing_mm: 1200.0
+          )
+          st_straight = sampler.sample_stations(straight, existing_def_spec)
+          r_existing_def = placer.build_into(root_group.entities, model, st_straight, existing_def_spec)
+
+          # Verify deterministic reuse of box definition across L90, ramp upright, ramp sloped, and existing_def
+          box_def_names = [
+            r_box_l90[:definition_name],
+            r_box_ramp[:definition_name],
+            r_box_sloped[:definition_name],
+            r_existing_def[:definition_name]
+          ].uniq
+          raise "Parametric box definition duplicated: #{box_def_names.inspect}" unless box_def_names.size == 1
+
+          all_instances = [r_box_l90, r_box_ramp, r_box_sloped, r_cyl_loop, r_existing_def].flat_map { |r| r[:instances] }
+          instances_ok = all_instances.all? do |inst|
+            tx = inst.transformation
+            det = tx.xaxis.cross(tx.yaxis).dot(tx.zaxis)
+            inst.valid? && inst.manifold? && inst.volume.positive? && det > 0.99
+          end
+          raise 'ComponentPlacer produced non-manifold, zero-volume, or non-right-handed instance' unless instances_ok
+
+          # 1c. SpanBuilder: panel (sloped & stepped), picket_rail (straight + 3D ramp), custom_profile (L90 + closed loop)
+          iv_straight = sampler.sample_span_intervals(straight, stations: st_straight, clear_gap_mm: 40.0)
+          iv_l90 = sampler.sample_span_intervals(l_path, stations: st_l90, clear_gap_mm: 40.0)
+          iv_ramp = sampler.sample_span_intervals(ramp, stations: st_ramp_up, clear_gap_mm: 40.0)
+          iv_loop = sampler.sample_span_intervals(loop_path, stations: st_loop, clear_gap_mm: 30.0)
+
+          panel_sloped_spec = span_cls.new(
+            member_name: 'RampPanelSloped',
+            span_type: 'panel',
+            width_mm: 20.0,
+            height_mm: 700.0,
+            vertical_offset_mm: 120.0,
+            stepped_horizontal: false
+          )
+          panel_stepped_spec = span_cls.new(
+            member_name: 'RampPanelStepped',
+            span_type: 'panel',
+            width_mm: 20.0,
+            height_mm: 700.0,
+            vertical_offset_mm: 120.0,
+            stepped_horizontal: true
+          )
+          picket_spec = span_cls.new(
+            member_name: 'RampPicketRail',
+            span_type: 'picket_rail',
+            width_mm: 30.0,
+            height_mm: 800.0,
+            vertical_offset_mm: 100.0,
+            stepped_horizontal: false
+          )
+          custom_span_spec = span_cls.new(
+            member_name: 'LoopCustomRail',
+            span_type: 'custom_profile',
+            vertical_offset_mm: 900.0,
+            profile_spec: prof_cls.new(profile_name: 'SpanRail', preset: 'rect', width_mm: 50.0, height_mm: 40.0, cap_ends: true)
+          )
+
+          s_panel_sloped = span_builder.build_into(root_group.entities, model, iv_ramp, panel_sloped_spec)
+          s_panel_stepped = span_builder.build_into(root_group.entities, model, iv_ramp, panel_stepped_spec)
+          s_picket_straight = span_builder.build_into(root_group.entities, model, iv_straight, picket_spec)
+          s_picket_ramp = span_builder.build_into(root_group.entities, model, iv_ramp, picket_spec)
+          s_custom_l90 = span_builder.build_into(root_group.entities, model, iv_l90, custom_span_spec)
+          s_custom_loop = span_builder.build_into(root_group.entities, model, iv_loop, custom_span_spec)
+
+          span_results = [s_panel_sloped, s_panel_stepped, s_picket_straight, s_picket_ramp, s_custom_l90, s_custom_loop]
+          spans_ok = span_results.all? do |res|
+            grp = res[:group]
+            next false unless grp&.valid? && res[:span_count].positive? && res[:face_count].positive?
+
+            subgroups = grp.entities.grep(Sketchup::Group)
+            !subgroups.empty? && subgroups.all? { |sg| sg.valid? && sg.manifold? && sg.volume.positive? }
+          end
+          raise 'SpanBuilder produced invalid, non-manifold, or zero-volume sub-group' unless spans_ok
+
+          summary = {
+            placed_instances: all_instances.size,
+            span_groups: span_results.size,
+            total_spans: span_results.sum { |r| r[:span_count] },
+            box_definition: r_box_l90[:definition_name],
+            cyl_definition: r_cyl_loop[:definition_name]
+          }
+
+          model.commit_operation
+        rescue StandardError
+          model.abort_operation
+          raise
+        end
+
+        # 2. Verify 1x Sketchup.undo cleans up ALL groups, instances, AND newly created parametric definitions
+        undo = verify_undo!(model, root_group, initial_entities, initial_defs, 'ComponentPlacerAndSpanBuilder')
+        summary.merge(passed: true, undo: undo)
       end
     end
   end

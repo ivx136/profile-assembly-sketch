@@ -165,12 +165,35 @@ module DevName
 
             def resolve_parametric_definition(model, component_spec)
               base_name = parametric_definition_name(component_spec)
-              suffix = 0
+              existing = find_reusable_parametric_definition(model, base_name, component_spec)
+              return existing if existing
+
+              create_parametric_definition(model, next_available_definition_name(model, base_name), component_spec)
+            end
+
+            def find_reusable_parametric_definition(model, base_name, component_spec)
+              direct = model.definitions[base_name]
+              return direct if direct && reusable_definition?(direct, component_spec)
+
+              suffix_pattern = /\A#{Regexp.escape(base_name)}_([1-9]\d*)\z/
+              matches = []
+              model.definitions.each do |definition|
+                match = suffix_pattern.match(definition.name.to_s)
+                next unless match
+                next unless reusable_definition?(definition, component_spec)
+
+                matches << [match[1].to_i, definition]
+              end
+              matches.min_by { |pair| pair[0] }&.last
+            end
+
+            def next_available_definition_name(model, base_name)
+              return base_name if model.definitions[base_name].nil?
+
+              suffix = 1
               loop do
-                candidate_name = suffix.zero? ? base_name : "#{base_name}_#{suffix}"
-                candidate = model.definitions[candidate_name]
-                return create_parametric_definition(model, candidate_name, component_spec) if candidate.nil?
-                return candidate if reusable_definition?(candidate, component_spec)
+                candidate_name = "#{base_name}_#{suffix}"
+                return candidate_name if model.definitions[candidate_name].nil?
 
                 suffix += 1
               end
@@ -178,7 +201,138 @@ module DevName
 
             def reusable_definition?(definition, component_spec)
               definition.valid? && !definition.group? && !definition.image? &&
-                generated_definition_match?(definition, component_spec) && solid_definition?(definition)
+                generated_definition_match?(definition, component_spec) &&
+                solid_definition?(definition) &&
+                parametric_geometry_match?(definition, component_spec)
+            end
+
+            def parametric_geometry_match?(definition, component_spec)
+              faces = definition.entities.grep(Sketchup::Face)
+              edges = definition.entities.grep(Sketchup::Edge)
+              return false if faces.empty? || edges.empty?
+
+              actual_positions = extract_validated_unique_positions(faces)
+              return false unless actual_positions
+
+              width = component_spec.width_mm.mm.to_f
+              depth = component_spec.depth_mm.mm.to_f
+              height = component_spec.height_mm.mm.to_f
+              return false unless total_extents_match?(actual_positions, width, depth, height)
+              return false unless faces_oriented_outward?(faces, height)
+
+              if component_spec.source_type == 'parametric_cylinder'
+                cylinder_geometry_match?(faces, edges, actual_positions, width, depth, height)
+              else
+                box_geometry_match?(faces, edges, actual_positions, width, depth, height)
+              end
+            end
+
+            def faces_oriented_outward?(faces, height)
+              center_z = height / 2.0
+              faces.all? do |face|
+                next false unless face.respond_to?(:normal)
+
+                normal = face.normal
+                next false unless normal.is_a?(Geom::Vector3d) && finite_xyz?(normal) && normal.valid?
+
+                vertices = face.vertices
+                inv_count = 1.0 / vertices.size
+                cx = vertices.sum { |v| v.position.x.to_f } * inv_count
+                cy = vertices.sum { |v| v.position.y.to_f } * inv_count
+                cz = vertices.sum { |v| v.position.z.to_f } * inv_count
+                outward = Geom::Vector3d.new(cx, cy, cz - center_z)
+                outward.valid? && normal.dot(outward).to_f.positive?
+              end
+            end
+
+            def extract_validated_unique_positions(faces)
+              seen_vertices = {}
+              positions = []
+              faces.each do |face|
+                return nil if face.nil? || !face.respond_to?(:vertices)
+                return nil if face.respond_to?(:valid?) && !face.valid?
+
+                vertices = face.vertices
+                return nil unless vertices.is_a?(Array) && !vertices.empty?
+
+                vertices.each do |vertex|
+                  return nil if vertex.nil? || !vertex.respond_to?(:position)
+                  return nil if vertex.respond_to?(:valid?) && !vertex.valid?
+
+                  pos = vertex.position
+                  return nil unless pos.is_a?(Geom::Point3d) && finite_xyz?(pos)
+                  next if seen_vertices.key?(vertex.object_id)
+
+                  seen_vertices[vertex.object_id] = true
+                  positions << pos
+                end
+              end
+              positions.empty? ? nil : positions
+            end
+
+            def total_extents_match?(positions, width, depth, height)
+              xs = positions.map { |pos| pos.x.to_f }
+              ys = positions.map { |pos| pos.y.to_f }
+              zs = positions.map { |pos| pos.z.to_f }
+              half_w = width / 2.0
+              half_d = depth / 2.0
+              tol = MIN_FEATURE_SIZE_IN
+
+              (xs.max - xs.min - width).abs <= tol &&
+                (ys.max - ys.min - depth).abs <= tol &&
+                (zs.max - zs.min - height).abs <= tol &&
+                (xs.min + half_w).abs <= tol &&
+                (xs.max - half_w).abs <= tol &&
+                (ys.min + half_d).abs <= tol &&
+                (ys.max - half_d).abs <= tol &&
+                zs.min.abs <= tol &&
+                (zs.max - height).abs <= tol
+            end
+
+            def box_geometry_match?(faces, edges, actual_positions, width, depth, height)
+              return false unless faces.size == 6 && edges.size == 12 && actual_positions.size == 8
+              return false unless faces.all? { |face| face.vertices.size == 4 }
+
+              half_w = width / 2.0
+              half_d = depth / 2.0
+              expected = [
+                Geom::Point3d.new(-half_w, -half_d, 0.0),
+                Geom::Point3d.new(half_w, -half_d, 0.0),
+                Geom::Point3d.new(half_w, half_d, 0.0),
+                Geom::Point3d.new(-half_w, half_d, 0.0),
+                Geom::Point3d.new(-half_w, -half_d, height),
+                Geom::Point3d.new(half_w, -half_d, height),
+                Geom::Point3d.new(half_w, half_d, height),
+                Geom::Point3d.new(-half_w, half_d, height)
+              ]
+              positions_match_one_to_one?(actual_positions, expected, MIN_FEATURE_SIZE_IN)
+            end
+
+            def cylinder_geometry_match?(faces, edges, actual_positions, width, depth, height)
+              return false unless faces.size == CYLINDER_SEGMENTS + 2 &&
+                                  edges.size == CYLINDER_SEGMENTS * 3 &&
+                                  actual_positions.size == CYLINDER_SEGMENTS * 2
+
+              quad_count = faces.count { |face| face.vertices.size == 4 }
+              cap_count = faces.count { |face| face.vertices.size == CYLINDER_SEGMENTS }
+              return false unless quad_count == CYLINDER_SEGMENTS && cap_count == 2
+
+              expected = ring_points(width / 2.0, depth / 2.0, 0.0) +
+                         ring_points(width / 2.0, depth / 2.0, height)
+              positions_match_one_to_one?(actual_positions, expected, MIN_FEATURE_SIZE_IN)
+            end
+
+            def positions_match_one_to_one?(actual_positions, expected_positions, tolerance)
+              return false unless actual_positions.size == expected_positions.size
+
+              remaining = actual_positions.dup
+              expected_positions.each do |expected|
+                match_index = remaining.index { |actual| actual.distance(expected).to_f <= tolerance }
+                return false unless match_index
+
+                remaining.delete_at(match_index)
+              end
+              remaining.empty?
             end
 
             def generated_definition_match?(definition, component_spec)

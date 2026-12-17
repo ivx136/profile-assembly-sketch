@@ -12,5 +12,8 @@
 4. **Kualifikasi `::UI` dan `$LOAD_PATH` saat memuat `main.rb`**:
    Di dalam `module DevName::ProfileAssembly`, selalu gunakan `::UI` (root SketchUp `UI`) untuk `::UI::Command`, `::UI::Toolbar`, `::UI.menu`, dan `::UI.messagebox` agar tidak tertimpa ketika `DevName::ProfileAssembly::UI` didefinisikan. Selain itu, ketika me-reload modul di luar Extension Manager (mis. via MCP/Console), pastikan folder `src/` ada di `$LOAD_PATH` sebelum `Sketchup.require 'dev_profile_assembly/...'`.
 
-5. **Unit test lintas-OS untuk Ruby `tests/unit/*_test.rb`**:
-   Di Windows, flag CLI `-Ilib:src:tests` dipisahkan titik koma (`;`), sedangkan CI Linux memakai `:`. Menambahkan `File.expand_path('../../src', __dir__)` ke `$LOAD_PATH` di dalam file test menjaga `tests/unit/*_test.rb` berjalan konsisten baik di Windows lokal maupun GitHub Actions Linux.
+5. **Unit test lintas-OS dan urutan pemuatan 1-proses CI (`tests/unit/*_test.rb`)**:
+   Di Windows, flag CLI `-Ilib:src:tests` dipisahkan titik koma (`;`), sedangkan CI Linux memakai `:`. Menambahkan `File.expand_path('../../src', __dir__)` ke `$LOAD_PATH` di dalam file test menjaga eksekusi konsisten lintas OS. Selain itu, selalu jalankan seluruh `tests/unit/*_test.rb` dalam 1 proses Ruby pada urutan **ASC dan DESC** untuk menangkap benturan stub `Sketchup::Group` / `Sketchup::Model` / `Geom::Vector3d` antar-file test.
+
+6. **Validasi reuse `ComponentDefinition` parametrik & isolasi raw edge smoke test**:
+   Memeriksa metadata atau bounding box saja saat reuse definisi parametrik tidak cukup karena bentuk/taper/normal terbalik dengan bounds identik masih bisa lolos; verifikasi topologi exact, dimensi total `<= 0.001"`, orientasi normal keluar tiap face, dan sufiks kanonis `_([1-9]\d*)` sebelum reuse. Pada smoke test live (`tests/sketchup_smoke/run_all.rb`), raw edge yang diletakkan di `model.active_entities` sebaiknya di-offset dari `z = 0` agar tidak membelah edge existing di model kerja saat di-undo.

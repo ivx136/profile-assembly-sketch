@@ -5,9 +5,13 @@ require 'sketchup.rb'
 module DevName
   module ProfileAssembly
     Sketchup.require 'dev_profile_assembly/core/schema/profile_spec'
+    Sketchup.require 'dev_profile_assembly/core/schema/assembly_spec'
     Sketchup.require 'dev_profile_assembly/core/schema/attribute_store'
     Sketchup.require 'dev_profile_assembly/core/geometry/path_extractor'
     Sketchup.require 'dev_profile_assembly/core/geometry/miter_sweep'
+    Sketchup.require 'dev_profile_assembly/core/geometry/path_sampler'
+    Sketchup.require 'dev_profile_assembly/core/geometry/component_placer'
+    Sketchup.require 'dev_profile_assembly/core/geometry/span_builder'
     Sketchup.require 'dev_profile_assembly/core/builder'
 
     base_dir = __dir__.dup.force_encoding('UTF-8')
