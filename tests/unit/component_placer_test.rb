@@ -66,7 +66,9 @@ unless defined?(Geom::Vector3d)
       def angle_between(other)
         a = normalize
         b = other.normalize
-        cosine = [[(a.x * b.x) + (a.y * b.y) + (a.z * b.z), -1.0].max, 1.0].min
+        cosine = (a.x * b.x) + (a.y * b.y) + (a.z * b.z)
+        cosine = -1.0 if cosine < -1.0
+        cosine = 1.0 if cosine > 1.0
         Math.acos(cosine)
       end
 
@@ -90,10 +92,6 @@ unless defined?(Geom::Vector3d)
 
       def samedirection?(other)
         parallel?(other) && dot(other).positive?
-      end
-
-      def to_a
-        [@x, @y, @z]
       end
     end
 
@@ -182,6 +180,21 @@ unless defined?(Geom::Vector3d)
   Z_AXIS = Geom::Vector3d.new(0, 0, 1) unless defined?(Z_AXIS)
 end
 
+if defined?(Geom::Vector3d) && !Geom::Vector3d.method_defined?(:angle_between)
+  module Geom
+    class Vector3d
+      def angle_between(other)
+        a = normalize
+        b = other.normalize
+        cosine = (a.x * b.x) + (a.y * b.y) + (a.z * b.z)
+        cosine = -1.0 if cosine < -1.0
+        cosine = 1.0 if cosine > 1.0
+        Math.acos(cosine)
+      end
+    end
+  end
+end
+
 unless defined?(Sketchup) && Sketchup.respond_to?(:require)
   module Sketchup
     def self.require(path)
@@ -259,6 +272,7 @@ unless defined?(Sketchup::Model)
       include Enumerable
 
       attr_reader :faces, :edges, :groups, :instances
+      attr_accessor :fail_add_face, :fail_add_face_on_call
 
       def initialize
         @faces = []
@@ -267,6 +281,9 @@ unless defined?(Sketchup::Model)
         @instances = []
         @vertices = {}
         @edge_map = {}
+        @add_face_calls = 0
+        @fail_add_face = false
+        @fail_add_face_on_call = nil
       end
 
       def each(&block)
@@ -287,6 +304,10 @@ unless defined?(Sketchup::Model)
       end
 
       def add_face(points, *rest)
+        @add_face_calls += 1
+        return nil if @fail_add_face
+        return nil if @fail_add_face_on_call == @add_face_calls
+
         coordinates = rest.empty? ? points : [points, *rest]
         return nil unless coordinates.is_a?(Array) && coordinates.size >= 3
 
@@ -352,12 +373,13 @@ unless defined?(Sketchup::Model)
     end
 
     class ComponentDefinition
-      attr_reader :name, :entities
+      attr_reader :name, :entities, :dictionaries
       attr_writer :valid_flag, :group_flag, :image_flag
 
       def initialize(name, valid: true, group: false, image: false)
         @name = name
         @entities = Sketchup::Entities.new
+        @dictionaries = {}
         @valid_flag = valid
         @group_flag = group
         @image_flag = image
@@ -373,6 +395,13 @@ unless defined?(Sketchup::Model)
 
       def image?
         @image_flag
+      end
+
+      def attribute_dictionary(name, create = false)
+        return @dictionaries[name] if @dictionaries.key?(name)
+        return nil unless create
+
+        @dictionaries[name] = {}
       end
     end
 
@@ -391,19 +420,40 @@ unless defined?(Sketchup::Model)
       end
     end
 
-    class Group
-      attr_accessor :name, :material, :layer
-      attr_reader :entities
+    unless defined?(Sketchup::Group)
+      class Group
+        attr_accessor :name, :material, :layer
+        attr_reader :entities, :dictionaries
 
-      def initialize
-        @entities = Sketchup::Entities.new
-        @name = ''
-        @material = nil
-        @layer = nil
+        def initialize(valid: true)
+          @valid = valid
+          @dictionaries = {}
+          @entities = Sketchup::Entities.new
+          @name = ''
+          @material = nil
+          @layer = nil
+        end
+
+        def valid?
+          @valid
+        end
+
+        def attribute_dictionary(name, create = false)
+          return @dictionaries[name] if @dictionaries.key?(name)
+          return nil unless create
+
+          @dictionaries[name] = {}
+        end
       end
+    else
+      class Group
+        unless method_defined?(:entities)
+          attr_accessor :name, :material, :layer
 
-      def valid?
-        true
+          def entities
+            @entities ||= Sketchup::Entities.new
+          end
+        end
       end
     end
 
@@ -477,11 +527,13 @@ unless defined?(Sketchup::Model)
       include Enumerable
 
       attr_reader :purge_calls
+      attr_accessor :fail_new_definition_face_on_call
 
       def initialize
         @items = []
         @by_name = {}
         @purge_calls = 0
+        @fail_new_definition_face_on_call = nil
       end
 
       def each(&block)
@@ -500,7 +552,11 @@ unless defined?(Sketchup::Model)
           final_name = "#{base_name}_#{suffix}"
           suffix += 1
         end
-        register(Sketchup::ComponentDefinition.new(final_name))
+        definition = Sketchup::ComponentDefinition.new(final_name)
+        if @fail_new_definition_face_on_call
+          definition.entities.fail_add_face_on_call = @fail_new_definition_face_on_call
+        end
+        register(definition)
       end
 
       def register(definition)
@@ -570,6 +626,7 @@ class ComponentPlacerTest < Minitest::Test
   ComponentMemberSpec = DevName::ProfileAssembly::Core::Schema::ComponentMemberSpec
   ProfileSpec = DevName::ProfileAssembly::Core::Schema::ProfileSpec
   ValidationError = DevName::ProfileAssembly::Core::Schema::AssemblySpec::ValidationError
+  DICTIONARY_NAME = 'DevName_ProfileAssembly'
 
   def station(origin = Geom::Point3d.new(0.0, 0.0, 0.0), x_axis: X_AXIS, y_axis: Y_AXIS, z_axis: Z_AXIS)
     transform = Geom::Transformation.axes(origin, x_axis, y_axis, z_axis)
@@ -639,7 +696,8 @@ class ComponentPlacerTest < Minitest::Test
         centroid.z - center.z
       )
       assert face.normal.dot(outward).positive?,
-             "Expected outward normal #{face.normal.to_a.inspect} at #{[centroid.x, centroid.y, centroid.z].inspect}"
+             "Expected outward normal #{[face.normal.x, face.normal.y, face.normal.z].inspect} " \
+             "at #{[centroid.x, centroid.y, centroid.z].inspect}"
     end
   end
 
@@ -651,6 +709,33 @@ class ComponentPlacerTest < Minitest::Test
         Geom::Point3d.new(0.0, 1.0, 0.0)
       ]
     )
+  end
+
+  def add_solid_box_faces(entities)
+    x0 = -0.5
+    x1 = 0.5
+    y0 = -0.5
+    y1 = 0.5
+    z0 = 0.0
+    z1 = 1.0
+    bottom = [
+      Geom::Point3d.new(x0, y0, z0),
+      Geom::Point3d.new(x1, y0, z0),
+      Geom::Point3d.new(x1, y1, z0),
+      Geom::Point3d.new(x0, y1, z0)
+    ]
+    top = [
+      Geom::Point3d.new(x0, y0, z1),
+      Geom::Point3d.new(x1, y0, z1),
+      Geom::Point3d.new(x1, y1, z1),
+      Geom::Point3d.new(x0, y1, z1)
+    ]
+    entities.add_face(bottom)
+    entities.add_face(top)
+    entities.add_face([bottom[0], bottom[1], top[1], top[0]])
+    entities.add_face([bottom[2], bottom[3], top[3], top[2]])
+    entities.add_face([bottom[3], bottom[0], top[0], top[3]])
+    entities.add_face([bottom[1], bottom[2], top[2], top[1]])
   end
 
   def test_disabled_component_and_empty_stations_return_empty_result_without_mutation
@@ -750,10 +835,11 @@ class ComponentPlacerTest < Minitest::Test
     assert_no_side_effects(model)
   end
 
-  def test_left_handed_and_degenerate_station_transforms_raise_before_mutation
+  def test_left_handed_degenerate_and_non_finite_station_transforms_raise_before_mutation
     model = Sketchup::Model.new
     entities = Sketchup::Entities.new
     spec = ComponentMemberSpec.new(source_type: 'parametric_box', width_mm: 60.0, depth_mm: 60.0)
+    origin = Geom::Point3d.new(0.0, 0.0, 0.0)
     valid_station = station
     mirrored = station_with_transform(
       Geom::Transformation.axes(
@@ -771,15 +857,28 @@ class ComponentPlacerTest < Minitest::Test
     assert_equal 0, model.definitions.size
 
     degenerate = station_with_transform(
-      Geom::Transformation.new(
-        Geom::Point3d.new(0.0, 0.0, 0.0),
-        Geom::Vector3d.new(0.0, 0.0, 0.0),
-        Y_AXIS,
-        Z_AXIS
-      )
+      Geom::Transformation.new(origin, Geom::Vector3d.new(0.0, 0.0, 0.0), Y_AXIS, Z_AXIS)
     )
-    assert_raises(GeometryError) do
-      ComponentPlacer.build_into(entities, model, [degenerate], spec)
+    collinear = station_with_transform(
+      Geom::Transformation.new(origin, X_AXIS, Geom::Vector3d.new(2.0, 0.0, 0.0), Z_AXIS)
+    )
+    nan_origin = station_with_transform(
+      Geom::Transformation.new(Geom::Point3d.new(Float::NAN, 0.0, 0.0), X_AXIS, Y_AXIS, Z_AXIS)
+    )
+    infinite_origin = station_with_transform(
+      Geom::Transformation.new(Geom::Point3d.new(Float::INFINITY, 0.0, 0.0), X_AXIS, Y_AXIS, Z_AXIS)
+    )
+    nan_axis = station_with_transform(
+      Geom::Transformation.new(origin, Geom::Vector3d.new(Float::NAN, 0.0, 0.0), Y_AXIS, Z_AXIS)
+    )
+    infinite_axis = station_with_transform(
+      Geom::Transformation.new(origin, X_AXIS, Geom::Vector3d.new(0.0, Float::INFINITY, 0.0), Z_AXIS)
+    )
+
+    [degenerate, collinear, nan_origin, infinite_origin, nan_axis, infinite_axis].each do |bad_station|
+      assert_raises(GeometryError) do
+        ComponentPlacer.build_into(entities, model, [bad_station], spec)
+      end
     end
     assert_empty entities.groups
     assert_equal 0, model.definitions.size
@@ -813,7 +912,30 @@ class ComponentPlacerTest < Minitest::Test
     assert_no_side_effects(model)
   end
 
-  def test_parametric_box_geometry_normals_manifold_and_deterministic_name
+  def test_parametric_dimensions_and_cylinder_chord_below_tolerance_rejected_before_mutation
+    model = Sketchup::Model.new
+    entities = Sketchup::Entities.new
+    stations = [station]
+    too_small_specs = [
+      ComponentMemberSpec.new(source_type: 'parametric_box', width_mm: 0.01, depth_mm: 60.0, height_mm: 1000.0),
+      ComponentMemberSpec.new(source_type: 'parametric_box', width_mm: 60.0, depth_mm: 0.01, height_mm: 1000.0),
+      ComponentMemberSpec.new(
+        source_type: 'parametric_box', width_mm: 60.0, depth_mm: 60.0, height_mm: 0.01
+      ),
+      ComponentMemberSpec.new(
+        source_type: 'parametric_cylinder', width_mm: 0.1, depth_mm: 0.1, height_mm: 1000.0
+      )
+    ]
+
+    too_small_specs.each do |spec|
+      assert_raises(GeometryError) { ComponentPlacer.build_into(entities, model, stations, spec) }
+    end
+    assert_empty entities.groups
+    assert_equal 0, model.definitions.size
+    assert_no_side_effects(model)
+  end
+
+  def test_parametric_box_geometry_normals_manifold_metadata_and_deterministic_name
     model = Sketchup::Model.new
     entities = Sketchup::Entities.new
     spec = ComponentMemberSpec.new(
@@ -831,6 +953,14 @@ class ComponentPlacerTest < Minitest::Test
     assert_equal 'PA_Box_60.13x80.00x1000.50', definition.name
     refute_includes definition.name, ' '
     assert_equal 1, model.definitions.size
+
+    metadata = definition.attribute_dictionary(DICTIONARY_NAME, false)
+    refute_nil metadata
+    assert_equal 'ComponentPlacer', metadata['generated_by']
+    assert_equal 'parametric_box', metadata['source_type']
+    assert_in_delta 60.126, metadata['width_mm'], 1.0e-9
+    assert_in_delta 80.0, metadata['depth_mm'], 1.0e-9
+    assert_in_delta 1000.5, metadata['height_mm'], 1.0e-9
 
     box_entities = definition.entities
     assert_equal 6, box_entities.faces.size
@@ -889,6 +1019,110 @@ class ComponentPlacerTest < Minitest::Test
     assert_no_side_effects(model)
   end
 
+  def test_parametric_definition_conflict_with_user_definition_and_suffixed_reuse
+    model = Sketchup::Model.new
+    base_name = 'PA_Box_60.00x60.00x1000.00'
+    user_definition = model.definitions.add(base_name)
+    add_triangle(user_definition.entities)
+    spec = ComponentMemberSpec.new(
+      member_name: 'Post',
+      source_type: 'parametric_box',
+      width_mm: 60.0,
+      depth_mm: 60.0,
+      height_mm: 1000.0
+    )
+
+    first_entities = Sketchup::Entities.new
+    first = ComponentPlacer.build_into(first_entities, model, [station], spec)
+
+    assert_equal "#{base_name}_1", first[:definition_name]
+    assert_equal 2, model.definitions.size
+    assert_equal 1, user_definition.entities.faces.size
+    assert_nil user_definition.attribute_dictionary(DICTIONARY_NAME, false)
+    generated = model.definitions["#{base_name}_1"]
+    refute_nil generated
+    assert_equal 6, generated.entities.faces.size
+    assert solid_manifold?(generated.entities), 'Expected generated fallback definition to be solid'
+    assert_equal 'ComponentPlacer', generated.attribute_dictionary(DICTIONARY_NAME, false)['generated_by']
+
+    second_entities = Sketchup::Entities.new
+    second = ComponentPlacer.build_into(second_entities, model, [station], spec)
+    assert_equal "#{base_name}_1", second[:definition_name]
+    assert_equal 2, model.definitions.size
+    assert_same generated, second[:group].entities.instances.first.definition
+    assert_no_side_effects(model)
+  end
+
+  def test_foreign_solid_and_corrupt_generated_definitions_are_not_reused
+    model = Sketchup::Model.new
+    foreign_name = 'PA_Cyl_80.00x40.00x900.00'
+    foreign_definition = model.definitions.add(foreign_name)
+    add_solid_box_faces(foreign_definition.entities)
+    assert solid_manifold?(foreign_definition.entities)
+    assert_nil foreign_definition.attribute_dictionary(DICTIONARY_NAME, false)
+
+    cylinder_spec = ComponentMemberSpec.new(
+      member_name: 'Steel Column',
+      source_type: 'parametric_cylinder',
+      width_mm: 80.0,
+      depth_mm: 40.0,
+      height_mm: 900.0
+    )
+    cylinder_entities = Sketchup::Entities.new
+    cylinder_result = ComponentPlacer.build_into(cylinder_entities, model, [station], cylinder_spec)
+    assert_equal "#{foreign_name}_1", cylinder_result[:definition_name]
+    assert_equal 2, model.definitions.size
+
+    corrupt_name = 'PA_Box_70.00x70.00x1000.00'
+    corrupt_definition = model.definitions.add(corrupt_name)
+    add_triangle(corrupt_definition.entities)
+    metadata = corrupt_definition.attribute_dictionary(DICTIONARY_NAME, true)
+    metadata['generated_by'] = 'ComponentPlacer'
+    metadata['source_type'] = 'parametric_box'
+    metadata['width_mm'] = 70.0
+    metadata['depth_mm'] = 70.0
+    metadata['height_mm'] = 1000.0
+
+    box_spec = ComponentMemberSpec.new(
+      member_name: 'Post',
+      source_type: 'parametric_box',
+      width_mm: 70.0,
+      depth_mm: 70.0,
+      height_mm: 1000.0
+    )
+    box_entities = Sketchup::Entities.new
+    box_result = ComponentPlacer.build_into(box_entities, model, [station], box_spec)
+    assert_equal "#{corrupt_name}_1", box_result[:definition_name]
+    assert_equal 4, model.definitions.size
+    assert_equal 1, corrupt_definition.entities.faces.size
+
+    second_box_entities = Sketchup::Entities.new
+    second_box = ComponentPlacer.build_into(second_box_entities, model, [station], box_spec)
+    assert_equal "#{corrupt_name}_1", second_box[:definition_name]
+    assert_equal 4, model.definitions.size
+    assert_no_side_effects(model)
+  end
+
+  def test_add_face_failure_removes_partial_parametric_definition_without_orphans
+    model = Sketchup::Model.new
+    model.definitions.fail_new_definition_face_on_call = 3
+    entities = Sketchup::Entities.new
+    spec = ComponentMemberSpec.new(
+      member_name: 'Post',
+      source_type: 'parametric_box',
+      width_mm: 60.0,
+      depth_mm: 60.0,
+      height_mm: 1000.0
+    )
+
+    assert_raises(GeometryError) do
+      ComponentPlacer.build_into(entities, model, [station], spec)
+    end
+    assert_empty entities.groups
+    assert_equal 0, model.definitions.size
+    assert_no_side_effects(model)
+  end
+
   def test_parametric_cylinder_geometry_normals_soft_vertical_edges_and_reuse
     model = Sketchup::Model.new
     entities = Sketchup::Entities.new
@@ -904,6 +1138,14 @@ class ComponentPlacerTest < Minitest::Test
 
     assert_equal 'PA_Cyl_80.00x40.00x900.00', result[:definition_name]
     definition = result[:group].entities.instances.first.definition
+    metadata = definition.attribute_dictionary(DICTIONARY_NAME, false)
+    refute_nil metadata
+    assert_equal 'ComponentPlacer', metadata['generated_by']
+    assert_equal 'parametric_cylinder', metadata['source_type']
+    assert_in_delta 80.0, metadata['width_mm'], 1.0e-9
+    assert_in_delta 40.0, metadata['depth_mm'], 1.0e-9
+    assert_in_delta 900.0, metadata['height_mm'], 1.0e-9
+
     cylinder_entities = definition.entities
     cap_faces, side_faces = cylinder_entities.faces.partition { |face| face.vertices.size > 4 }
     assert_equal 2, cap_faces.size

@@ -11,7 +11,12 @@ module DevName
         module ComponentPlacer
           CYLINDER_SEGMENTS = 24
           CYLINDER_SOFTEN_ANGLE_DEG = 45.0
-          private_constant :CYLINDER_SEGMENTS, :CYLINDER_SOFTEN_ANGLE_DEG
+          MIN_FEATURE_SIZE_IN = 0.001
+          DICTIONARY_NAME = 'DevName_ProfileAssembly'
+          GENERATOR_ID = 'ComponentPlacer'
+          DIMENSION_TOLERANCE_MM = 1.0e-9
+          private_constant :CYLINDER_SEGMENTS, :CYLINDER_SOFTEN_ANGLE_DEG, :MIN_FEATURE_SIZE_IN,
+                           :DICTIONARY_NAME, :GENERATOR_ID, :DIMENSION_TOLERANCE_MM
 
           class << self
             def build_into(
@@ -27,6 +32,7 @@ module DevName
               station_list = validate_stations!(stations)
               return empty_result if !component_spec.enabled || station_list.empty?
 
+              validate_parametric_dimensions!(component_spec)
               definition = resolve_definition(model, component_spec)
               build_group(
                 target_entities,
@@ -75,11 +81,16 @@ module DevName
             end
 
             def validate_right_handed_transform!(transform)
+              unless finite_xyz?(transform.origin)
+                raise GeometryError, 'Station transform has a non-finite origin.'
+              end
+
               x_axis = transform.xaxis
               y_axis = transform.yaxis
               z_axis = transform.zaxis
-              unless [x_axis, y_axis, z_axis].all? { |axis| axis.respond_to?(:valid?) && axis.valid? }
-                raise GeometryError, 'Station transform has an invalid axis.'
+              axes = [x_axis, y_axis, z_axis]
+              unless axes.all? { |axis| finite_xyz?(axis) && axis.respond_to?(:valid?) && axis.valid? }
+                raise GeometryError, 'Station transform has an invalid or non-finite axis.'
               end
 
               determinant = x_axis.cross(y_axis).dot(z_axis).to_f
@@ -88,8 +99,50 @@ module DevName
               end
             end
 
+            def finite_xyz?(object)
+              return false unless object.respond_to?(:x) && object.respond_to?(:y) && object.respond_to?(:z)
+
+              [object.x, object.y, object.z].all? do |value|
+                value.respond_to?(:to_f) && value.to_f.finite?
+              end
+            end
+
             def empty_result
               { group: nil, instances: [], instance_count: 0, definition_name: nil }
+            end
+
+            def validate_parametric_dimensions!(component_spec)
+              return if component_spec.source_type == 'definition'
+
+              width_in = component_spec.width_mm.mm.to_f
+              depth_in = component_spec.depth_mm.mm.to_f
+              height_in = component_spec.height_mm.mm.to_f
+              unless [width_in, depth_in, height_in].all?(&:finite?)
+                raise GeometryError, 'Parametric component dimensions must be finite.'
+              end
+              if [width_in, depth_in, height_in].any? { |value| value <= MIN_FEATURE_SIZE_IN }
+                raise GeometryError,
+                      'Parametric component dimensions must exceed SketchUp tolerance (0.001 in).'
+              end
+              return unless component_spec.source_type == 'parametric_cylinder'
+
+              chord_in = minimum_ring_chord_in(width_in / 2.0, depth_in / 2.0)
+              return if chord_in > MIN_FEATURE_SIZE_IN
+
+              raise GeometryError,
+                    'Parametric cylinder ring chord must exceed SketchUp tolerance (0.001 in).'
+            end
+
+            def minimum_ring_chord_in(radius_x, radius_y)
+              step = 2.0 * Math::PI / CYLINDER_SEGMENTS
+              points = Array.new(CYLINDER_SEGMENTS) do |index|
+                angle = step * index
+                [radius_x * Math.cos(angle), radius_y * Math.sin(angle)]
+              end
+              points.each_with_index.map do |point, index|
+                following = points[(index + 1) % points.size]
+                Math.hypot(following[0] - point[0], following[1] - point[1])
+              end.min
             end
 
             def resolve_definition(model, component_spec)
@@ -111,16 +164,54 @@ module DevName
             end
 
             def resolve_parametric_definition(model, component_spec)
-              definition_name = parametric_definition_name(component_spec)
-              existing = model.definitions[definition_name]
-              return existing if reusable_definition?(existing)
+              base_name = parametric_definition_name(component_spec)
+              suffix = 0
+              loop do
+                candidate_name = suffix.zero? ? base_name : "#{base_name}_#{suffix}"
+                candidate = model.definitions[candidate_name]
+                return create_parametric_definition(model, candidate_name, component_spec) if candidate.nil?
+                return candidate if reusable_definition?(candidate, component_spec)
 
-              create_parametric_definition(model, definition_name, component_spec)
+                suffix += 1
+              end
             end
 
-            def reusable_definition?(definition)
-              definition && definition.valid? && !definition.group? &&
-                !definition.image? && definition.entities.any?
+            def reusable_definition?(definition, component_spec)
+              definition.valid? && !definition.group? && !definition.image? &&
+                generated_definition_match?(definition, component_spec) && solid_definition?(definition)
+            end
+
+            def generated_definition_match?(definition, component_spec)
+              dictionary = definition.attribute_dictionary(DICTIONARY_NAME, false)
+              return false unless dictionary
+              return false unless dictionary['generated_by'] == GENERATOR_ID
+              return false unless dictionary['source_type'] == component_spec.source_type
+              return false unless dimension_matches?(dictionary['width_mm'], component_spec.width_mm)
+              return false unless dimension_matches?(dictionary['depth_mm'], component_spec.depth_mm)
+
+              dimension_matches?(dictionary['height_mm'], component_spec.height_mm)
+            end
+
+            def dimension_matches?(stored_value, expected_value)
+              return false unless stored_value.is_a?(Numeric) && stored_value.finite?
+              return false unless expected_value.is_a?(Numeric) && expected_value.finite?
+
+              (stored_value.to_f - expected_value.to_f).abs <= DIMENSION_TOLERANCE_MM
+            end
+
+            def solid_definition?(definition)
+              return definition.manifold? if definition.respond_to?(:manifold?)
+
+              fallback_solid_definition?(definition)
+            end
+
+            def fallback_solid_definition?(definition)
+              entities = definition.entities
+              faces = entities.grep(Sketchup::Face)
+              edges = entities.grep(Sketchup::Edge)
+              return false if faces.empty? || edges.empty?
+
+              edges.all? { |edge| edge.faces.size == 2 }
             end
 
             def parametric_definition_name(component_spec)
@@ -141,11 +232,21 @@ module DevName
 
               begin
                 build_parametric_geometry(definition.entities, component_spec)
+                write_definition_metadata(definition, component_spec)
               rescue StandardError
                 remove_definition_quietly(model, definition)
                 raise
               end
               definition
+            end
+
+            def write_definition_metadata(definition, component_spec)
+              dictionary = definition.attribute_dictionary(DICTIONARY_NAME, true)
+              dictionary['generated_by'] = GENERATOR_ID
+              dictionary['source_type'] = component_spec.source_type
+              dictionary['width_mm'] = component_spec.width_mm
+              dictionary['depth_mm'] = component_spec.depth_mm
+              dictionary['height_mm'] = component_spec.height_mm
             end
 
             def remove_definition_quietly(model, definition)
