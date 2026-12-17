@@ -309,13 +309,51 @@ module DevName
         dc.instance_variable_set(:@building, false)
         raise 'Dialog double-submit guard failed' unless guard_active
 
+        # M2-T5 live Assembly UI bridge verification
+        asm_cls = DevName::ProfileAssembly::Core::Schema::AssemblySpec
+        init_payload = dc.send(:initial_payload)
+        raise 'Dialog M2 initial_payload missing assembly presets' unless init_payload[:assembly_preset_names] == asm_cls::VALID_PRESETS
+
+        railing_hash = asm_cls.preset('simple_railing').to_h
+        dc.send(:handle_build_assembly, JSON.generate(railing_hash))
+        asm_grp = model.active_entities.grep(Sketchup::Group).find { |g| store.assembly_group?(g) }
+        raise 'Dialog build_assembly failed' unless asm_grp && asm_grp.valid?
+
+        orig_id = asm_grp.entityID
+        model.selection.clear
+        model.selection.add(asm_grp)
+        sel_asm = dc.selection_summary(model)[:selected_assembly]
+        model_id = dc.send(:model_id_for, model)
+        raise 'Dialog selected_assembly detection failed' unless sel_asm && sel_asm[:valid] &&
+                                                                 sel_asm[:entity_id] == orig_id &&
+                                                                 sel_asm[:model_id] == model_id
+
+        fence_hash = asm_cls.preset('fence_panel').to_h
+        # B1 live guard: mismatched target_entity_id must NOT rebuild
+        mismatch_env = JSON.generate({ target_entity_id: orig_id + 999, target_model_id: model_id, assembly: fence_hash })
+        dc.send(:handle_update_assembly, mismatch_env)
+        loaded_after_mismatch = store.load_assembly(asm_grp)
+        raise 'Dialog B1 guard failed: mismatched target rebuilt group' unless loaded_after_mismatch[:assembly_spec].assembly_name == 'Simple Railing'
+
+        # Valid update_assembly in-place
+        valid_env = JSON.generate({ target_entity_id: orig_id, target_model_id: model_id, assembly: fence_hash })
+        dc.send(:handle_update_assembly, valid_env)
+        loaded_after_update = store.load_assembly(asm_grp)
+        raise 'Dialog update_assembly failed' unless asm_grp.valid? && asm_grp.entityID == orig_id &&
+                                                     loaded_after_update[:assembly_spec].assembly_name == 'Fence Panel'
+
+        # Undo update, then undo build_assembly -> 0 orphan groups/definitions
+        Sketchup.undo
+        Sketchup.undo
+        raise 'Dialog assembly 1x undo failed' unless !asm_grp.valid? && edges.all?(&:valid?)
+
         model.selection.clear
         Sketchup.undo
         after_entities = model.entities.size
         after_defs = model.definitions.size
         raise 'Dialog cleanup undo failed' unless after_entities == initial_entities && after_defs == initial_defs
 
-        { passed: true, undo_clean: true, entities: after_entities, definitions: after_defs }
+        { passed: true, undo_clean: true, m2_assembly_ui: true, entities: after_entities, definitions: after_defs }
       end
 
       def test_assembly_schema(model, initial_entities, initial_defs)

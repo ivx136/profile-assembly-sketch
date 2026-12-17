@@ -20,3 +20,6 @@
 
 7. **Preflight kepemilikan model, return value `entities.clear!`, dan toleransi persistensi v2.0 sebelum transaksi**:
    Pada orkestrator `rebuild_group`, wajib verifikasi `group.model == model` sebelum transaksi agar tidak memodifikasi grup di luar transaksi pemiliknya, serta periksa nilai balik `entities.clear!` dan kekosongan koleksi sebelum membangun ulang agar geometri lama & baru tidak tercampur. Untuk `build_from_path`, preflight wajib menyelaraskan toleransi jarak seluruh pasangan vertex (`0.03 mm` presisi mikrometer) dengan `AttributeStore` v2.0 dan tetap memvalidasi komponen aktif walau 0 stasiun agar tidak tercipta assembly yang gagal di-reload.
+
+8. **Target Lock `(target_entity_id, target_model_id)` & Gating Respons Asinkron pada `HtmlDialog` Bridge**:
+   Pada aksi `update_assembly`, selalu wajibkan pasangan `Integer` (`target_entity_id` dan `target_model_id`) yang cocok persis di JS maupun Ruby sebelum memanggil `rebuild_group`, agar pergantian seleksi atau model tanpa Load ulang tidak menimpa grup yang salah. Selain itu, semua callback asinkron UI (`load_selected_assembly`, `load_assembly_preset`) wajib memakai monotonic `request_id` sekali pakai dan membungkus `window.sketchup[cb]` dengan `try/catch` agar respons basi/duplikat atau exception sinkron tidak merusak editor maupun mengunci tombol Build permanen.
