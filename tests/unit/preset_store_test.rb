@@ -31,11 +31,15 @@ class PresetStoreTest < Minitest::Test
 
   def setup
     @tmpdir = Dir.mktmpdir('preset-store-test')
+    @outside_dirs = []
     @store = PresetStore.new(base_dir: @tmpdir)
   end
 
   def teardown
     FileUtils.rm_rf(@tmpdir) if @tmpdir && Dir.exist?(@tmpdir)
+    @outside_dirs.each do |dir|
+      FileUtils.rm_rf(dir) if dir && Dir.exist?(dir)
+    end
   end
 
   def profile_spec(name: 'Rect 100x200', width_mm: 100.0)
@@ -47,7 +51,47 @@ class PresetStoreTest < Minitest::Test
   end
 
   def kind_dir(kind)
-    File.join(@store.base_dir, "#{kind}s")
+    directory = { 'profile' => 'profiles', 'assembly' => 'assemblies' }.fetch(kind)
+    File.join(@store.base_dir, directory)
+  end
+
+  def windows_platform?
+    File::ALT_SEPARATOR == '\\' || RUBY_PLATFORM.match?(/mswin|mingw|cygwin/i)
+  end
+
+  def make_outside_dir
+    dir = Dir.mktmpdir('preset-store-outside')
+    @outside_dirs << dir
+    dir
+  end
+
+  def create_directory_link(target, link)
+    if windows_platform?
+      command = ['cmd', '/c', 'mklink', '/J', link.tr('/', '\\'), target.tr('/', '\\')]
+      ok = system(*command, out: File::NULL, err: File::NULL)
+      raise "Failed to create directory link: #{link}" unless ok
+    else
+      File.symlink(target, link)
+    end
+  end
+
+  def create_preset_link(target_dir:, target_file:, link:)
+    if windows_platform?
+      create_directory_link(target_dir, link)
+    else
+      File.symlink(target_file, link)
+    end
+  end
+
+  def stub_singleton_method(mod, name, replacement)
+    singleton = class << mod; self; end
+    original = mod.method(name)
+    singleton.send(:define_method, name) do |*args, **kwargs, &block|
+      replacement.call(*args, **kwargs, &block)
+    end
+    yield
+  ensure
+    singleton.send(:define_method, name, original)
   end
 
   def test_constants_and_error_hierarchy
@@ -436,5 +480,292 @@ class PresetStoreTest < Minitest::Test
     FileUtils.mkdir_p(dir)
     File.write(File.join(dir, 'junk.json'), 'not-json')
     assert_empty @store.list('profile')
+  end
+
+  def test_rename_failure_preserves_existing_record_and_cleans_temp_file
+    @store.save('profile', 'Atomic Guard', profile_spec(width_mm: 55.0))
+    path = File.join(kind_dir('profile'), 'atomic-guard.json')
+    original_content = File.binread(path)
+    renamer = lambda do |_source, destination|
+      raise Errno::EACCES, "injected rename failure for #{destination}"
+    end
+
+    error = stub_singleton_method(File, :rename, renamer) do
+      assert_raises(LibraryError) do
+        @store.save('profile', 'Atomic Guard', profile_spec(width_mm: 99.0))
+      end
+    end
+    assert_includes error.message, 'Unable to write'
+    assert_equal original_content, File.binread(path)
+    assert_equal ['atomic-guard.json'], Dir.children(kind_dir('profile')).sort
+    assert_equal 55.0, @store.get('profile', 'Atomic Guard')[:spec].width_mm
+  end
+
+  def test_identifier_resolver_handles_id_name_collision_and_ambiguity
+    first = @store.save('profile', 'A B', profile_spec(name: 'A B'))
+    second = @store.save('profile', 'a-b', profile_spec(name: 'a-b'))
+    assert_equal 'a-b', first[:id]
+    refute_equal first[:id], second[:id]
+
+    get_error = assert_raises(LibraryError) { @store.get('profile', 'a-b') }
+    assert_includes get_error.message.downcase, 'ambiguous'
+    delete_error = assert_raises(LibraryError) { @store.delete('profile', 'a-b') }
+    assert_includes delete_error.message.downcase, 'ambiguous'
+    assert_equal 2, @store.list('profile').size
+    assert_equal first[:id], @store.get('profile', 'A B')[:id]
+    assert_equal second[:id], @store.get('profile', second[:id])[:id]
+
+    assert @store.delete('profile', 'A B')
+    assert_nil @store.get('profile', 'A B')
+    assert_equal second[:id], @store.get('profile', 'a-b')[:id]
+    assert @store.delete('profile', 'a-b')
+    assert_empty @store.list('profile')
+  end
+
+  def test_identifier_resolution_is_case_sensitive_for_ids_and_names
+    saved = @store.save('profile', 'Case Name', profile_spec)
+    assert_equal 'case-name', saved[:id]
+    assert_nil @store.get('profile', 'CASE-NAME')
+    assert_nil @store.get('profile', 'case name')
+    refute @store.delete('profile', 'CASE-NAME')
+    assert_equal saved[:id], @store.get('profile', 'case-name')[:id]
+  end
+
+  def test_containment_rejects_symlinks_and_junctions
+    outside = make_outside_dir
+    outside_record = File.join(outside, 'escaped.json')
+    File.write(
+      outside_record,
+      JSON.generate(
+        'id' => 'evil', 'name' => 'Escaped', 'kind' => 'profile',
+        'spec' => profile_spec.to_h, 'updated_at' => Time.now.utc.iso8601
+      )
+    )
+
+    linked_base = File.join(@tmpdir, 'linked-base')
+    create_directory_link(outside, linked_base)
+    assert_raises(LibraryError) { PresetStore.new(base_dir: linked_base) }
+
+    base = File.join(@tmpdir, 'store')
+    FileUtils.mkdir_p(base)
+    create_directory_link(outside, File.join(base, 'profiles'))
+    linked_store = PresetStore.new(base_dir: base)
+    assert_raises(LibraryError) { linked_store.list('profile') }
+    assert_raises(LibraryError) { linked_store.save('profile', 'Blocked', profile_spec) }
+    assert_raises(LibraryError) { linked_store.get('profile', 'evil') }
+    assert_raises(LibraryError) { linked_store.delete('profile', 'evil') }
+    assert File.exist?(outside_record)
+
+    base2 = File.join(@tmpdir, 'store2')
+    dir2 = File.join(base2, 'profiles')
+    FileUtils.mkdir_p(dir2)
+    store2 = PresetStore.new(base_dir: base2)
+    link_path = File.join(dir2, 'evil.json')
+    create_preset_link(target_dir: outside, target_file: outside_record, link: link_path)
+    assert_empty store2.list('profile')
+    assert_raises(LibraryError) { store2.get('profile', 'evil') }
+    assert_raises(LibraryError) { store2.delete('profile', 'evil') }
+    assert File.exist?(outside_record)
+
+    saved = store2.save('profile', 'Write Guard', profile_spec)
+    write_path = File.join(dir2, "#{saved[:id]}.json")
+    File.delete(write_path)
+    create_preset_link(target_dir: outside, target_file: outside_record, link: write_path)
+    assert_raises(LibraryError) do
+      store2.save('profile', 'Write Guard', profile_spec(width_mm: 88.0))
+    end
+    assert File.exist?(outside_record)
+  end
+
+  def test_import_and_export_reject_symlink_bundle_paths
+    outside = make_outside_dir
+    actual_bundle = File.join(outside, 'bundle.json')
+    File.write(
+      actual_bundle,
+      JSON.generate('library_version' => '1.0', 'profiles' => [], 'assemblies' => [])
+    )
+    linked_bundle = File.join(@tmpdir, 'linked_bundle.json')
+    create_preset_link(target_dir: outside, target_file: actual_bundle, link: linked_bundle)
+    assert_raises(LibraryError) { @store.import_bundle(linked_bundle) }
+
+    export_target = File.join(outside, 'export_target.json')
+    File.write(export_target, 'ORIGINAL')
+    linked_export = File.join(@tmpdir, 'linked_export.json')
+    create_preset_link(target_dir: outside, target_file: export_target, link: linked_export)
+    assert_raises(LibraryError) { @store.export_bundle(linked_export) }
+    assert_equal 'ORIGINAL', File.read(export_target)
+  end
+
+  def test_save_rejects_records_exceeding_max_record_bytes
+    huge_spec = ProfileSpec.new(
+      profile_name: 'Huge', preset: 'rect', width_mm: 100.0, height_mm: 200.0,
+      material_name: 'x' * (PresetStore::MAX_RECORD_BYTES + 100)
+    )
+    assert_raises(LibraryError) { @store.save('profile', 'Huge', huge_spec) }
+    assert_empty @store.list('profile')
+    files = Dir.glob(File.join(@tmpdir, '**', '*'), File::FNM_DOTMATCH).select { |path| File.file?(path) }
+    assert_empty files
+  end
+
+  def test_oversized_record_file_is_rejected_before_reading_payload
+    dir = kind_dir('profile')
+    FileUtils.mkdir_p(dir)
+    oversized = File.join(dir, 'huge-record.json')
+    payload = {
+      'id' => 'huge-record', 'name' => 'Huge Record', 'kind' => 'profile',
+      'spec' => profile_spec.to_h, 'updated_at' => Time.now.utc.iso8601,
+      'padding' => 'x' * (PresetStore::MAX_RECORD_BYTES + 64)
+    }
+    File.write(oversized, JSON.generate(payload))
+    assert_empty @store.list('profile')
+    assert_raises(LibraryError) { @store.get('profile', 'huge-record') }
+
+    tiny = File.join(@tmpdir, 'tiny.txt')
+    File.write(tiny, 'tiny')
+    fake_stat = Struct.new(:size) do
+      def file?
+        true
+      end
+    end.new(100)
+    read_called = false
+    fake_file = Object.new
+    fake_file.define_singleton_method(:stat) { fake_stat }
+    fake_file.define_singleton_method(:read) do |_length|
+      read_called = true
+      'x' * 100
+    end
+    stub_singleton_method(File, :open, lambda { |_path, _mode, &block|
+      block.call(fake_file)
+    }) do
+      assert_raises(LibraryError) do
+        @store.send(:read_limited_file, tiny, 10, label: 'test file')
+      end
+    end
+    refute read_called
+
+    limited_stat = Struct.new(:size) do
+      def file?
+        true
+      end
+    end.new(5)
+    requested_length = nil
+    limited_file = Object.new
+    limited_file.define_singleton_method(:stat) { limited_stat }
+    limited_file.define_singleton_method(:read) do |length|
+      requested_length = length
+      '01234567890'
+    end
+    stub_singleton_method(File, :open, lambda { |_path, _mode, &block|
+      block.call(limited_file)
+    }) do
+      assert_raises(LibraryError) do
+        @store.send(:read_limited_file, tiny, 10, label: 'test file')
+      end
+    end
+    assert_equal 11, requested_length
+  end
+
+  def test_import_bundle_records_io_failures_in_summary
+    bundle_path = File.join(@tmpdir, 'io_bundle.json')
+    File.write(
+      bundle_path,
+      JSON.generate(
+        'library_version' => '1.0',
+        'profiles' => [
+          { 'name' => 'IO One', 'spec' => profile_spec.to_h },
+          { 'name' => 'IO Two', 'spec' => profile_spec.to_h }
+        ],
+        'assemblies' => []
+      )
+    )
+    original_rename = File.method(:rename)
+    attempts = 0
+    renamer = lambda do |source, destination|
+      attempts += 1
+      raise Errno::EACCES, "injected rename failure for #{destination}" if attempts == 1
+
+      original_rename.call(source, destination)
+    end
+
+    summary = stub_singleton_method(File, :rename, renamer) { @store.import_bundle(bundle_path) }
+    assert_equal 1, summary[:imported]
+    assert_equal 1, summary[:errors].size
+    assert_includes summary[:errors].first, 'Unable to write'
+    assert_equal ['IO Two'], @store.list('profile').map { |record| record[:name] }
+    assert(Dir.children(kind_dir('profile')).none? { |name| name.end_with?('.tmp') })
+  end
+
+  def test_control_characters_in_names_are_rejected_before_strip
+    saved = @store.save('profile', 'Rail', profile_spec(width_mm: 40.0))
+    ["\0Rail", "Ra\0il", "Rail\0", "Rail\n"].each do |bad_name|
+      assert_raises(LibraryError) do
+        @store.save('profile', bad_name, profile_spec(width_mm: 99.0))
+      end
+    end
+    assert_equal 1, @store.list('profile').size
+    assert_equal 40.0, @store.get('profile', saved[:id])[:spec].width_mm
+
+    bundle_path = File.join(@tmpdir, 'nul_names.json')
+    File.write(
+      bundle_path,
+      JSON.generate(
+        'library_version' => '1.0',
+        'profiles' => ["\0Rail", "Ra\0il", "Rail\0"].map do |name|
+          { 'name' => name, 'spec' => profile_spec(width_mm: 99.0).to_h }
+        end,
+        'assemblies' => []
+      )
+    )
+    summary = @store.import_bundle(bundle_path, on_conflict: 'overwrite')
+    assert_equal 0, summary[:imported]
+    assert_equal 0, summary[:overwritten]
+    assert_equal 3, summary[:errors].size
+    assert_equal 40.0, @store.get('profile', 'Rail')[:spec].width_mm
+
+    derived_bundle = File.join(@tmpdir, 'nul_derived.json')
+    bad_assembly = AssemblySpec.preset('simple_railing')
+    bad_assembly_hash = bad_assembly.to_h.merge('assembly_name' => "Rail\0")
+    File.write(
+      derived_bundle,
+      JSON.generate(
+        'library_version' => '1.0',
+        'profiles' => [],
+        'assemblies' => [{ 'spec' => bad_assembly_hash }]
+      )
+    )
+    derived_summary = @store.import_bundle(derived_bundle)
+    assert_equal 0, derived_summary[:imported]
+    assert_equal 1, derived_summary[:errors].size
+    assert_empty @store.list('assembly')
+  end
+
+  def test_import_index_updates_for_duplicates_within_same_bundle
+    bundle_path = File.join(@tmpdir, 'duplicates.json')
+    File.write(
+      bundle_path,
+      JSON.generate(
+        'library_version' => '1.0',
+        'profiles' => [
+          { 'name' => 'Dup', 'spec' => profile_spec(name: 'Dup', width_mm: 10.0).to_h },
+          { 'name' => 'Dup', 'spec' => profile_spec(name: 'Dup', width_mm: 20.0).to_h }
+        ],
+        'assemblies' => []
+      )
+    )
+
+    summary = @store.import_bundle(bundle_path, on_conflict: 'rename')
+    assert_equal 1, summary[:imported]
+    assert_equal 1, summary[:renamed]
+    assert_equal ['Dup', 'Dup (2)'], @store.list('profile').map { |record| record[:name] }.sort
+    assert_equal 10.0, @store.get('profile', 'Dup')[:spec].width_mm
+    assert_equal 20.0, @store.get('profile', 'Dup (2)')[:spec].width_mm
+  end
+
+  def test_kind_directories_use_profiles_and_assemblies
+    @store.save('profile', 'P', profile_spec)
+    @store.save('assembly', 'A', assembly_spec)
+    assert_equal ['p.json'], Dir.children(File.join(@store.base_dir, 'profiles'))
+    assert_equal ['a.json'], Dir.children(File.join(@store.base_dir, 'assemblies'))
+    refute Dir.exist?(File.join(@store.base_dir, 'assemblys'))
   end
 end
