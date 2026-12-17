@@ -1,5 +1,6 @@
 *.rbz
 *.log
+dist/
 .tmp/
 .worktrees/
 .DS_Store

@@ -11,9 +11,15 @@ Semua agen wajib mematuhi `AGENTS.md`, `.agents/skills/sketchup-ruby-api-guard/S
 - **Kewajiban Skill Bersama (Agy, Codex & Pi)**:
   - Ketiga agen wajib aktif memindai & memakai skill yang relevan baik di **proyek (`.agents/skills/`)** (a.l. `sketchup-ruby-api-guard`, `sketchup-ew-compliance`, `sketchup-assembly-engine`, `sketchup-review-extension`, `code-review-and-quality`, `requesting-code-review`, `receiving-code-review`) maupun di **global (`~/.agents/skills/`)** (a.l. `find-skills`, `ai-first-engineering`).
   - Bila menemukan gap kemampuan atau domain baru, gunakan `find-skills` (`npx skills find <query>`); skill baru yang cocok wajib diinstal **lokal di proyek** (`npx skills add <pkg> -y`, **tanpa `-g`**) melalui `main` agar ikut terkelola di `.agents/skills/`.
-- **Agy (`antigravity`, local `main`)**:
+- **Agy Orchestrator (`antigravity`, local `main`)**:
   - Satu-satunya Orchestrator, pemegang kendali `src/dev_profile_assembly/main.rb`, `TASKS.md`, `LESSONS.md`, `DECISIONS.md`, `tests/sketchup_smoke/run_all.rb`, dan satu-satunya pemegang akses **SketchUp Desktop MCP**.
-  - Bertanggung jawab atas perencanaan (`SPEC.md`, `TASKS.md`), delegasi / peluncuran thread live via MCP `t3-code`, file UI ringan (`[AGY-UI]`), integrasi ke `main`, wiring `main.rb`, verifikasi live SketchUp MCP (`[AGY-MCP]`), dan fase Compound.
+  - Bertanggung jawab atas perencanaan (`SPEC.md`, `TASKS.md`), peluncuran thread live via MCP `t3-code`, integrasi ke `main`, wiring `main.rb`, verifikasi live SketchUp MCP (`[AGY-MCP]`), dan fase Compound.
+- **Agy / Neon / Hydrogen Worker (`antigravity` CLI/ACP, `gemini-pro-orchestrator-neon`, worktree terisolasi)**:
+  - Setiap tugas untuk **Agy**, **Neon**, atau **Hydrogen** (termasuk `[AGY-UI]` dan tugas implementasi Antigravity lainnya) **wajib langsung dibuatkan thread top-level baru di sidebar T3 Code** melalui `t3_thread_launch` dengan:
+    - `modelSelection: { instanceId: "antigravity", model: "gemini-pro-orchestrator-neon" }` (**Orchestrator (Neon)**: **Planner = Gemini 4 Neon (Medium)**, **Executor = Gemini 4 Hydrogen (High)**)
+    - `workspaceStrategy: { type: "worktree", branch: "worker/<ticket>", baseRef: "main", startFromOrigin: false }`
+    - `notifyOnCompletion: true`
+  - Tidak boleh dijalankan secara headless via CLI maupun mengedit file `src/` (selain `main.rb`) langsung di `main`; hasil worktree wajib melalui Cross-Review Codex (`reasoningEffort: "high"`) hingga `VERDICT: APPROVED` sebelum di-merge ke `main`.
 - **Codex (`codex`, `gpt-6.3-astra`, worktree terisolasi)**:
   - `[CODEX-3D]`: implementasi modul geometri 3D presisi dengan `options: { reasoningEffort: "xhigh" }`.
   - **QA / Review**: audit diff & kode dengan `options: { reasoningEffort: "high" }`.

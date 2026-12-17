@@ -270,3 +270,89 @@ Antarmuka `UI::HtmlDialog` single-instance.
 - **`AttributeStore` v2.0**:
   - Menyimpan `'schema_version' => '2.0'`, `'kind' => 'assembly'`, `'assembly_json'`, `'path_points_mm'`, `'closed'`.
   - Seluruh metode v1.0 (`save`, `load`, `profile_assembly?`) tetap dipertahankan tanpa perubahan perilaku; ditambah `save_assembly`, `load_assembly`, `assembly_group?`, dan `load_any`.
+
+---
+
+## 7. Milestone 3: Interactive Path Tool, User Preset Library & Release Packaging (`.rbz`)
+
+### 7.1 Overview & Goal
+**Milestone 3** menjadikan Profile Assembly siap pakai produksi dan siap distribusi Extension Warehouse dengan menambahkan:
+1. Ekstraksi profil 2D kustom langsung dari `Sketchup::Face` terpilih (`Core::Geometry::FaceProfileExtractor`),
+2. Pustaka preset lokal pengguna + Import/Export bundel JSON lintas-OS (`Core::Library::PresetStore`),
+3. Tool gambar jalur 3D interaktif dengan inference native, axis lock, dan VCB (`UI::Tools::PathDrawTool`),
+4. Integrasi fitur M3 ke `UI::DialogController` & `dialog.html` (100% offline, kompatibel M1/M2),
+5. Pengemasan rilis `.rbz` murni stdlib Ruby (`scripts/build_rbz.rb`) + verifikasi E2E live SketchUp Desktop.
+
+### 7.2 Tambahan Arsitektur Direktori & Modul
+- `src/dev_profile_assembly/core/geometry/face_profile_extractor.rb`: `Core::Geometry::FaceProfileExtractor`
+- `src/dev_profile_assembly/core/library/preset_store.rb`: `Core::Library::PresetStore`
+- `src/dev_profile_assembly/ui/tools/path_draw_tool.rb`: `UI::Tools::PathDrawTool`
+- `src/dev_profile_assembly/ui/dialog_controller.rb` & `dialog.html`: integrasi Draw Path Tool, Pick Face Profile, dan User Preset Library
+- `scripts/build_rbz.rb`: packager `.rbz` pure-Ruby berbasis stdlib `zlib` (output ke `dist/`, diabaikan oleh `.gitignore`)
+
+### 7.3 Kontrak `Core::Geometry::FaceProfileExtractor` (`M3-T1`)
+- **Error**: `FaceExtractionError < StandardError` (atau `GeometryError` subclass — gunakan `FaceExtractionError < GeometryError` agar konsisten dengan hierarki error geometri).
+- **Entry points**:
+  - `.extract_from_selection(selection)`: mencari tepat 1 `Sketchup::Face` valid di koleksi/seleksi; fail-fast jika 0 atau > 1 face terpilih.
+  - `.extract(face, transformation: nil)`: menerima `Sketchup::Face` valid dan opsional `Geom::Transformation` parent (default `IDENTITY` bila `nil`).
+- **Aturan Geometri & Penanganan Ketat**:
+  - **Inner loop (lubang)**: fail-fast dengan `FaceExtractionError` bila `face.loops.size > 1` (face berlubang tidak didukung oleh poligon tunggal `ProfileSpec`).
+  - **Parent transformation**: bila `transformation` diberikan, transformasikan seluruh posisi vertex `face.outer_loop.vertices` dengan `transformation` sebelum proyeksi (tolak transformasi degenerasi / singular `det.abs <= 1e-9`).
+  - **Basis Lokal 2D Tangan-Kanan `(u_axis, v_axis, normal)`**:
+    - Hitung `normal` unit dari face hasil transformasi (jika `det < 0` akibat mirror, balik `normal` agar tetap tangan-kanan; atau hitung normal konsisten dari loop 3D).
+    - Untuk face **non-horizontal** (`!normal.parallel?(Z_AXIS)`): proyeksikan `Z_AXIS` ke bidang face (`v_proj = Z_AXIS - normal * Z_AXIS.dot(normal)`), normalisasi menjadi `v_axis` (sumbu +Y lokal mengarah ke atas/World +Z agar profil tidak terbalik!), lalu `u_axis = v_axis.cross(normal).normalize` (pastikan `u_axis.cross(v_axis).dot(normal) > 0`, tangan-kanan).
+    - Untuk face **horizontal** (`normal.parallel?(Z_AXIS)`): gunakan `u_axis = X_AXIS`, `v_axis = Y_AXIS` (jika `normal.z < 0`, `v_axis = Y_AXIS` dan orientasi CCW tetap dinormalisasi di akhir).
+  - **Normalisasi Origin & Satuan**:
+    - Proyeksikan seluruh titik ke `(u, v)` dalam mm (`.to_mm`), lalu **geser origin ke `(min_u, min_v) = (0.0, 0.0)`** sehingga seluruh koordinat non-negatif dan bebas offset koordinat dunia — 100% konsisten dengan sistem anchor `ProfileSpec` (`rect`, `l_angle`, dll.).
+    - Hapus titik berurutan yang berjarak `<= 0.001"` (`0.0254 mm`); tolak face dengan `< 3` titik unik atau luas/bounding box `<= 0.001"`.
+    - Pastikan orientasi **CCW** (shoelace signed area `> 0`; balik urutan jika `< 0`).
+  - **Return Value**: `{ points_mm:, width_mm:, height_mm:, vertex_count: }` (semua angka `Float` finite dibulatkan rapi hingga 3 desimal mm, siap langsung dipakai `ProfileSpec.new(preset: 'custom', points_mm: ..., width_mm: ..., height_mm: ...)`).
+
+### 7.4 Kontrak `Core::Library::PresetStore` (`M3-T2`)
+- **Error**: `LibraryError < StandardError`
+- **Konstanta**:
+  - `LIBRARY_VERSION = '1.0'`
+  - `VALID_KINDS = %w[profile assembly].freeze`
+  - `CONFLICT_MODES = %w[skip overwrite rename].freeze`
+  - `MAX_IMPORT_BYTES = 1_048_576` (1 MiB batas ukuran file import JSON)
+- **Konstruktor & Injeksi Direktori**:
+  - `PresetStore.new(base_dir: nil)`: mendukung injeksi `base_dir:` secara eksplisit agar unit test memakai `Dir.mktmpdir` secara aman di Windows maupun CI Linux.
+  - Default `base_dir` (jika `nil`): direktori data pengguna lintas-OS di luar folder instalasi plugin (`ENV['APPDATA']/DevName/ProfileAssembly/presets` di Windows, `~/Library/Application Support/DevName/ProfileAssembly/presets` di macOS, atau `~/.local/share/DevName/ProfileAssembly/presets` di Linux, fallback `Dir.tmpdir`).
+- **CRUD & Validasi Ketat**:
+  - `list(kind)` -> array terurut deterministik `[{ id:, name:, kind:, updated_at: }, ...]` (hanya file valid yang lolos validasi `ProfileSpec.from_hash` / `AssemblySpec.from_hash`).
+  - `get(kind, name_or_id)` -> `{ id:, name:, kind:, spec:, spec_hash:, updated_at: }` atau `nil` jika tidak ada (tolak jika korup dengan `LibraryError` atau sanitasi ketat).
+  - `save(kind, name, spec_or_hash)` -> validasi ketat lewat `ProfileSpec#validate!` / `AssemblySpec#validate!`, sanitasi ID aman lintas-OS (huruf/angka/`_`/`-`, cegah path traversal `..`/`/`/`\`), simpan secara **atomik** (tulis temp file di direktori yang sama lalu `File.rename` / replace).
+  - `delete(kind, name_or_id)` -> `true` jika terhapus, `false` jika tidak ditemukan (anti path-traversal).
+- **Import / Export JSON Bundle**:
+  - `export_bundle(path, kinds: VALID_KINDS)` -> tulis file JSON `{ library_version: '1.0', exported_at:, profiles: [...], assemblies: [...] }` secara atomik.
+  - `import_bundle(path, on_conflict: 'skip')` -> cek eksistensi & ukuran file `<= MAX_IMPORT_BYTES`, parse JSON, validasi `library_version == '1.0'`, validasi setiap entry lewat `ProfileSpec.from_hash` / `AssemblySpec.from_hash` sebelum menyimpan, tangani duplikat sesuai `on_conflict` (`'skip'`, `'overwrite'`, `'rename'` dengan sufiks deterministik ` (2)`, ` (3)`, ...), kembalikan ringkasan `{ imported:, skipped:, overwritten:, renamed:, errors: }`.
+
+### 7.5 Kontrak `UI::Tools::PathDrawTool` (`M3-T3`)
+- **Constructor (Terkunci untuk Wave 2 `DialogController`)**:
+  ```ruby
+  UI::Tools::PathDrawTool.new(
+    mode:,          # :profile atau :assembly (atau String 'profile' / 'assembly')
+    spec:,          # Core::Schema::ProfileSpec (untuk :profile) atau Core::Schema::AssemblySpec (untuk :assembly)
+    on_complete: nil, # opsional Proc(result_hash) dipanggil setelah build sukses
+    on_cancel: nil,   # opsional Proc(reason_symbol) dipanggil saat dibatalkan
+    on_error: nil     # opsional Proc(error_message) dipanggil jika build/validasi gagal
+  )
+  ```
+  - Validasi `mode` dan kecocokan tipe `spec` fail-fast di `initialize` (`ArgumentError`).
+- **Build Target Langsung (Tanpa `Sketchup::Edge` Sementara)**:
+  - `MiterSweep.build(model, path_data, spec)` (sudah publik!) untuk `mode == :profile`.
+  - `AssemblyBuilder.build_from_path(model, path_data, spec)` (sudah publik!) untuk `mode == :assembly`.
+  - `path_data = Core::Geometry::PathData.new(points: pts, closed: closed, segment_count: closed ? pts.size : pts.size - 1)`.
+- **Interaksi & Lifecycle (`Sketchup::Tool`)**:
+  - `enableVCB?` -> `true`.
+  - `Sketchup.set_status_text` memperbarui `SB_PROMPT`, `SB_VCB_LABEL`, dan `SB_VCB_VALUE`.
+  - `Sketchup::InputPoint` snapping + `view.tooltip`; kunci sumbu Arrow keys (`VK_RIGHT` X, `VK_LEFT` Y, `VK_UP` Z) & `Shift` (`CONSTRAIN_MODIFIER_KEY`); **wajib lepas `view.lock_inference` setiap selesai titik, di `onCancel`, dan di `deactivate`**.
+  - `onUserText(text, view)`: parse `text.to_l` (`rescue ArgumentError`), tolak `<= 0.001"`, tempatkan titik baru sepanjang arah hover/axis lock.
+  - `Backspace`: hapus titik terakhir; `Esc` / `onCancel`: bersihkan state, lepas lock, panggil `on_cancel` bila ada.
+  - **Commit**: jalur terbuka via `onReturn(view)` atau `onLButtonDoubleClick` (`>= 2` titik, tanpa duplikat titik terakhir); jalur tertutup via klik snap ke titik awal (`>= 3` titik, `closed: true`, tanpa duplikat titik awal di array).
+  - `draw(view)` + `getExtents`: preview polyline 3D, rubber-band segmen aktif, penanda titik & indikator snap closed loop, serta `Geom::BoundingBox` penuh di `getExtents`.
+
+### 7.6 Kontrak `scripts/build_rbz.rb` (`M3-T5`)
+- Pure-Ruby ZIP writer berbasis stdlib **`zlib`** (0 gem eksternal, tanpa PowerShell `Compress-Archive`) agar 100% identik di Windows dan GitHub Actions Ubuntu CI.
+- Mengemas `src/dev_profile_assembly.rb` (di root ZIP) + seluruh isi `src/dev_profile_assembly/**` ke `dist/dev_profile_assembly-v<version>.rbz`.
+- Preflight audit wajib sebelum mengemas: `SketchupExtension` di root, 0 `.rb` di `Sketchup.require`, seluruh `.pdf` bebas CRLF, 0 file dev bocor (`.git`, `tests/`, `.tmp/`, `.DS_Store`, `Thumbs.db`), dan verifikasi integritas header/entry ZIP hasil akhir.
