@@ -23,6 +23,7 @@ module DevName
           'core/schema/attribute_store.rb',
           'core/geometry/path_extractor.rb',
           'core/geometry/miter_sweep.rb',
+          'core/geometry/path_sampler.rb',
           'core/builder.rb',
           'ui/dialog_controller.rb',
           'main.rb'
@@ -41,7 +42,8 @@ module DevName
           miter_sweep: test_miter_sweep(model, initial_entities, initial_defs),
           builder: test_builder(model, initial_entities, initial_defs),
           dialog_controller: test_dialog_controller(model, initial_entities, initial_defs),
-          assembly_schema: test_assembly_schema(model, initial_entities, initial_defs)
+          assembly_schema: test_assembly_schema(model, initial_entities, initial_defs),
+          path_sampler: test_path_sampler_and_build_into(model, initial_entities, initial_defs)
         }
         results[:all_passed] = results.values.all? { |section| section[:passed] }
         results
@@ -365,6 +367,111 @@ module DevName
 
         undo = verify_undo!(model, test_container, initial_entities, initial_defs, 'AssemblySchema')
         { passed: true, presets_verified: 3, undo: undo }
+      end
+
+      def test_path_sampler_and_build_into(model, initial_entities, initial_defs)
+        geom = DevName::ProfileAssembly::Core::Geometry
+        sampler = geom::PathSampler
+        sweep = geom::MiterSweep
+        path_cls = geom::PathData
+        geom_err = geom::GeometryError
+        comp_cls = DevName::ProfileAssembly::Core::Schema::ComponentMemberSpec
+        prof_cls = DevName::ProfileAssembly::Core::Schema::ProfileSpec
+        store = DevName::ProfileAssembly::Core::Schema::AttributeStore
+
+        straight = path_cls.new(
+          points: [Geom::Point3d.new(0, 0, 0), Geom::Point3d.new(2500.mm, 0, 0)],
+          closed: false,
+          segment_count: 1
+        )
+        raise 'Straight length mismatch' unless (sampler.total_length_in(straight).to_mm - 2500.0).abs < 0.05
+
+        l_path = path_cls.new(
+          points: [Geom::Point3d.new(0, 0, 0), Geom::Point3d.new(2000.mm, 0, 0), Geom::Point3d.new(2000.mm, 1500.mm, 0)],
+          closed: false,
+          segment_count: 2
+        )
+        trimmed = sampler.trim_path(l_path, start_setback_mm: 250.0, end_setback_mm: 250.0)
+        raise 'Trimmed L-path length mismatch' unless (sampler.total_length_in(trimmed).to_mm - 3000.0).abs < 0.1
+
+        ramp = path_cls.new(
+          points: [Geom::Point3d.new(0, 0, 0), Geom::Point3d.new(2000.mm, 0, 1000.mm), Geom::Point3d.new(2000.mm, 1500.mm, 1500.mm)],
+          closed: false,
+          segment_count: 2
+        )
+        vertical = path_cls.new(
+          points: [Geom::Point3d.new(0, 0, 0), Geom::Point3d.new(0, 0, 2000.mm)],
+          closed: false,
+          segment_count: 1
+        )
+        loop_path = path_cls.new(
+          points: [
+            Geom::Point3d.new(0, 0, 0),
+            Geom::Point3d.new(2000.mm, 0, 0),
+            Geom::Point3d.new(2000.mm, 1500.mm, 0),
+            Geom::Point3d.new(0, 1500.mm, 0)
+          ],
+          closed: true,
+          segment_count: 4
+        )
+
+        # Verify closed-loop setback & excessive setback raise GeometryError
+        [
+          -> { sampler.trim_path(loop_path, start_setback_mm: 50.0) },
+          -> { sampler.trim_path(l_path, start_setback_mm: 2000.0, end_setback_mm: 1600.0) }
+        ].each do |bad_call|
+          raised = false
+          begin
+            bad_call.call
+          rescue geom_err
+            raised = true
+          end
+          raise 'Expected GeometryError on invalid trim_path' unless raised
+        end
+
+        upright_spec = comp_cls.new(spacing_mode: 'max_spacing', spacing_mm: 1000.0, upright_z: true, rotation_deg: 30.0)
+        sloped_spec = comp_cls.new(spacing_mode: 'fixed_spacing', spacing_mm: 1000.0, upright_z: false)
+        corners_spec = comp_cls.new(spacing_mode: 'corners_only')
+
+        upright_ramp = sampler.sample_stations(ramp, upright_spec)
+        sloped_ramp = sampler.sample_stations(ramp, sloped_spec)
+        vert_stations = sampler.sample_stations(vertical, upright_spec)
+        loop_stations = sampler.sample_stations(loop_path, corners_spec)
+
+        right_handed = ->(tx) { tx.xaxis.cross(tx.yaxis).dot(tx.zaxis) > 0.99 }
+        raise 'Upright ramp station check failed' unless upright_ramp.size >= 4 && upright_ramp.all? { |s| right_handed.call(s.transform) && (s.transform.zaxis.z - 1.0).abs < 1.0e-6 }
+        raise 'Sloped ramp station check failed' unless sloped_ramp.size >= 3 && sloped_ramp.all? { |s| right_handed.call(s.transform) && s.transform.zaxis.z < 0.99 }
+        raise 'Vertical station check failed' unless vert_stations.size >= 3 && vert_stations.all? { |s| right_handed.call(s.transform) }
+        raise 'Closed loop station seam/count check failed' unless loop_stations.size == 4 && loop_stations.all? { |s| s.kind == :corner && right_handed.call(s.transform) }
+
+        loop_spans = sampler.sample_span_intervals(loop_path, stations: loop_stations, clear_gap_mm: 30.0)
+        raise 'Closed loop span count check failed' unless loop_spans.size == 4
+        skipped_spans = sampler.sample_span_intervals(straight, clear_gap_mm: 1300.0)
+        raise 'Excessive clear_gap_mm did not skip span' unless skipped_spans.empty?
+
+        # Live MiterSweep.build_into inside ONE outer start_operation (zero nested transactions)
+        root_group = nil
+        model.start_operation('Profile Assembly: Smoke M2-T2 build_into', true)
+        begin
+          root_group = model.active_entities.add_group
+          root_group.name = 'Smoke M2-T2 Assembly Container'
+          rail_spec = prof_cls.new(profile_name: 'Top Rail', preset: 'rect', width_mm: 60, height_mm: 40, cap_ends: true)
+          res_trim = sweep.build_into(root_group.entities, model, trimmed, rail_spec, save_metadata: false, group_name: 'Child Trimmed')
+          res_ramp = sweep.build_into(root_group.entities, model, ramp, rail_spec, save_metadata: false, group_name: 'Child Ramp')
+          res_loop = sweep.build_into(root_group.entities, model, loop_path, rail_spec, save_metadata: false, group_name: 'Child Loop')
+
+          children = [res_trim[:group], res_ramp[:group], res_loop[:group]]
+          ok_children = children.all? { |g| g.valid? && g.manifold? && g.volume.positive? && store.load(g).nil? }
+          raise 'MiterSweep.build_into produced invalid/non-manifold or unexpected metadata child' unless ok_children
+
+          model.commit_operation
+        rescue StandardError
+          model.abort_operation
+          raise
+        end
+
+        undo = verify_undo!(model, root_group, initial_entities, initial_defs, 'PathSamplerBuildInto')
+        { passed: true, ramp_stations: upright_ramp.size, loop_spans: loop_spans.size, undo: undo }
       end
     end
   end

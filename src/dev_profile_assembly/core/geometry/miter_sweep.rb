@@ -6,31 +6,188 @@ module DevName
       module Geometry
         class GeometryError < StandardError; end
 
+        # Shared by the sweep and the sampler so vertical runs inherit the same right axis.
+        module PathGeometry
+          CELL_OFFSETS = [-1, 0, 1].repeated_permutation(3).to_a.freeze
+          Frame = Struct.new(:index, :start_point, :end_point, :distance_in, :length_in, :tangent, :right, :up) do
+            def end_distance_in
+              distance_in + length_in
+            end
+
+            def point_at(local_in)
+              return start_point if local_in <= 0.0
+              return end_point if local_in >= length_in
+
+              start_point.offset(tangent, local_in)
+            end
+          end
+          private_constant :Frame, :CELL_OFFSETS
+
+          private
+
+          def validate_path!(path)
+            unless path.is_a?(PathData) && [true, false].include?(path.closed) && path.points.is_a?(Array)
+              raise GeometryError, 'Expected PathData with points and a closed flag.'
+            end
+
+            points = path.points
+            raise GeometryError, 'Too few path points.' if points.size < (path.closed ? 3 : 2)
+            count = path.closed ? points.size : points.size - 1
+            unless path.segment_count.is_a?(Integer) && path.segment_count == count
+              raise GeometryError, 'Path segment count does not match its points.'
+            end
+            unless points.all? { |point| finite_point?(point) }
+              raise GeometryError, 'Path requires finite Point3d coordinates.'
+            end
+          end
+
+          def finite_point?(point)
+            point.is_a?(Geom::Point3d) && [point.x, point.y, point.z].all? { |v| v.to_f.finite? }
+          end
+
+          # Check neighboring cells too, including positions on opposite sides of a cell boundary.
+          def register_position(cells, coords, tolerance)
+            x, y, z = coords.map { |value| (value / tolerance).floor }
+            CELL_OFFSETS.each do |dx, dy, dz|
+              nearby = cells[[x + dx, y + dy, z + dz]]
+              next unless nearby
+
+              nearby.each do |p|
+                distance_sq = (p[0] - coords[0])**2 + (p[1] - coords[1])**2 + (p[2] - coords[2])**2
+                return false if distance_sq <= tolerance * tolerance
+              end
+            end
+            (cells[[x, y, z]] ||= []) << coords
+            true
+          end
+
+          def stored_coordinates(point, v2: false)
+            [point.x, point.y, point.z].map do |value|
+              mm = value.to_mm.round(6)
+              v2 ? (mm.to_r * Schema::AttributeStore::V2_COORD_SCALE).round : mm
+            end
+          end
+
+          # AttributeStore rejects repeated vertices, including non-neighbors.
+          def validate_spacing!(points, v2: false)
+            tolerance = v2 ? Schema::AttributeStore::V2_SEGMENT_TOL_UM : Schema::AttributeStore::SEGMENT_TOL_MM
+            cells = {}
+            points.each do |point|
+              unless register_position(cells, stored_coordinates(point, v2: v2), tolerance)
+                raise GeometryError, 'Path vertices are too close to store distinctly.'
+              end
+            end
+          end
+
+          def unit(vector)
+            raise GeometryError, 'Degenerate sweep direction.' unless vector.valid?
+
+            vector.normalize
+          end
+
+          def unit_cross(a, b)
+            raise GeometryError, 'Invalid cross product operands.' unless a.valid? && b.valid?
+
+            unit(a.cross(b))
+          end
+
+          def segment_lengths(path)
+            validate_path!(path)
+            Array.new(path.segment_count) do |i|
+              a = path.points[i]
+              b = path.points[(i + 1) % path.points.size]
+              raise GeometryError, 'Zero-length path segment.' if a == b
+
+              length = a.distance(b).to_f
+              raise GeometryError, 'Invalid path segment length.' unless length.finite? && length.positive?
+
+              length
+            end
+          end
+
+          def segment_frames(path)
+            previous_right = nil
+            distance = 0.0
+            segment_lengths(path).map.with_index do |length, i|
+              a = path.points[i]
+              b = path.points[(i + 1) % path.points.size]
+              tangent = unit(b - a)
+              if tangent.parallel?(Z_AXIS)
+                base = previous_right
+                base = X_AXIS unless base&.valid? && !base.parallel?(tangent)
+                up = unit_cross(base, tangent)
+                right = unit_cross(tangent, up)
+              else
+                right = unit_cross(tangent, Z_AXIS)
+                up = unit_cross(right, tangent)
+              end
+              previous_right = right
+              frame = Frame.new(i, a, b, distance, length, tangent, right, up)
+              distance += length
+              frame
+            end
+          end
+        end
+        private_constant :PathGeometry
+
         # Sweep a CCW profile in segment-local Z-up frames. All positions are in inches.
         module MiterSweep
+          extend PathGeometry
+
           MIN_INCIDENCE = 1.0e-6
           PLANAR_TOLERANCE_IN = 0.001
-          CELL_OFFSETS = [-1, 0, 1].repeated_permutation(3).to_a.freeze
-          Frame = Struct.new(:tangent, :right, :up)
           Side = Struct.new(:corners, :outward, :split)
           Mesh = Struct.new(:sides, :caps, :boundary_size)
-          private_constant :Frame, :Side, :Mesh, :CELL_OFFSETS
+          private_constant :Side, :Mesh
 
           class << self
             def build(model, path_data, profile_spec)
-              raise GeometryError, 'Expected a Sketchup::Model.' unless model.is_a?(Sketchup::Model)
+              validate_model!(model)
+              started = false
+              result = build_into(model.active_entities, model, path_data, profile_spec, save_metadata: true) do
+                started = model.start_operation('Profile Assembly: Build', true)
+                raise GeometryError, 'Could not start build operation.' unless started
+              end
+              raise GeometryError, 'Could not commit build operation.' unless model.commit_operation
+
+              result
+            rescue StandardError
+              model.abort_operation if started
+              raise
+            end
+
+            # The caller owns the transaction. M1 opens it only after the mesh passes preflight.
+            def build_into(target_entities, model, path_data, profile_spec, save_metadata: false, group_name: nil)
+              raise GeometryError, 'Expected Sketchup::Entities.' unless target_entities.is_a?(Sketchup::Entities)
+              validate_model!(model)
               raise GeometryError, 'Expected a ProfileSpec.' unless profile_spec.is_a?(Schema::ProfileSpec)
 
               profile_spec.validate!
               profile = profile_spec.to_local_points_in
               raise GeometryError, 'Profile needs at least three points.' if profile.size < 3
 
-              validate_path!(path_data)
               mesh = prepare_mesh(path_data, profile, profile_spec.cap_ends)
-              write_group(model, path_data, profile_spec, mesh)
+              yield if block_given?
+
+              group = target_entities.add_group
+              entities = group.entities
+              mesh.sides.each { |side| add_side(entities, side) }
+              mesh.caps.each { |ring, normal| add_face(entities, ring, normal) }
+              edges = entities.grep(Sketchup::Edge)
+              finish_edges(edges, profile_spec.soften_angle_deg.degrees, mesh.boundary_size)
+              apply_properties(group, model, profile_spec, group_name)
+              if save_metadata == true
+                Schema::AttributeStore.save(group, profile_spec, path_data.points, closed: path_data.closed)
+              end
+              { group: group, face_count: entities.grep(Sketchup::Face).size,
+                edge_count: edges.size, closed: path_data.closed }
             end
 
             private
+
+            def validate_model!(model)
+              raise GeometryError, 'Expected a Sketchup::Model.' unless model.is_a?(Sketchup::Model)
+            end
 
             def prepare_mesh(path, profile, cap_ends)
               frames = segment_frames(path)
@@ -44,84 +201,6 @@ module DevName
               end
               boundary_size = (path.closed || cap_ends) ? 0 : 2 * profile.size
               Mesh.new(sides, caps, boundary_size)
-            end
-
-            def validate_path!(path)
-              unless path.is_a?(PathData) && [true, false].include?(path.closed) && path.points.is_a?(Array)
-                raise GeometryError, 'Expected PathData with points and a closed flag.'
-              end
-
-              points = path.points
-              raise GeometryError, 'Too few path points.' if points.size < (path.closed ? 3 : 2)
-              count = path.closed ? points.size : points.size - 1
-              unless path.segment_count.is_a?(Integer) && path.segment_count == count
-                raise GeometryError, 'Path segment count does not match its points.'
-              end
-              unless points.all? { |point| finite_point?(point) }
-                raise GeometryError, 'Path requires finite Point3d coordinates.'
-              end
-            end
-
-            def finite_point?(point)
-              point.is_a?(Geom::Point3d) && [point.x, point.y, point.z].all? { |v| v.to_f.finite? }
-            end
-
-            # AttributeStore rejects repeated vertices, including non-neighbors.
-            # Compare in its rounded mm representation, keeping the actual path in inches.
-            def validate_spacing!(points)
-              tolerance = Schema::AttributeStore::SEGMENT_TOL_MM
-              cells = {}
-              points.each do |point|
-                mm = [point.x, point.y, point.z].map { |v| v.to_mm.round(6) }
-                x, y, z = mm.map { |v| (v / tolerance).floor }
-                CELL_OFFSETS.each do |dx, dy, dz|
-                  nearby = cells[[x + dx, y + dy, z + dz]]
-                  next unless nearby
-
-                  nearby.each do |p|
-                    distance_sq = (p[0] - mm[0])**2 + (p[1] - mm[1])**2 + (p[2] - mm[2])**2
-                    if distance_sq <= Schema::AttributeStore::SEGMENT_TOL_MM_SQ
-                      raise GeometryError, 'Path vertices are too close to store distinctly.'
-                    end
-                  end
-                end
-                (cells[[x, y, z]] ||= []) << mm
-              end
-            end
-
-            def unit(vector)
-              raise GeometryError, 'Degenerate sweep direction.' unless vector.valid?
-
-              vector.normalize
-            end
-
-            def unit_cross(a, b)
-              raise GeometryError, 'Invalid cross product operands.' unless a.valid? && b.valid?
-
-              unit(a.cross(b))
-            end
-
-            def segment_frames(path)
-              points = path.points
-              previous_right = nil
-              Array.new(path.segment_count) do |i|
-                a = points[i]
-                b = points[(i + 1) % points.size]
-                raise GeometryError, 'Zero-length path segment.' if a == b
-
-                tangent = unit(b - a)
-                if tangent.parallel?(Z_AXIS)
-                  base = previous_right
-                  base = X_AXIS unless base&.valid? && !base.parallel?(tangent)
-                  up = unit_cross(base, tangent)
-                  right = unit_cross(tangent, up)
-                else
-                  right = unit_cross(tangent, Z_AXIS)
-                  up = unit_cross(right, tangent)
-                end
-                previous_right = right
-                Frame.new(tangent, right, up)
-              end
             end
 
             def miter_normal(incoming, outgoing)
@@ -226,32 +305,8 @@ module DevName
               (b0 - a0).dot(normal).abs > PLANAR_TOLERANCE_IN
             end
 
-            def write_group(model, path, spec, mesh)
-              unless model.start_operation('Profile Assembly: Build', true)
-                raise GeometryError, 'Could not start build operation.'
-              end
-              begin
-                group = model.active_entities.add_group
-                entities = group.entities
-                mesh.sides.each { |side| add_side(entities, side) }
-                mesh.caps.each { |ring, normal| add_face(entities, ring, normal) }
-                edges = entities.grep(Sketchup::Edge)
-                finish_edges(edges, spec.soften_angle_deg.degrees, mesh.boundary_size)
-                apply_properties(group, model, spec)
-                Schema::AttributeStore.save(group, spec, path.points, closed: path.closed)
-                result = { group: group, face_count: entities.grep(Sketchup::Face).size,
-                           edge_count: edges.size, closed: path.closed }
-                raise GeometryError, 'Could not commit build operation.' unless model.commit_operation
-
-                result
-              rescue StandardError
-                model.abort_operation
-                raise
-              end
-            end
-
-            def apply_properties(group, model, spec)
-              group.name = "Profile Assembly: #{spec.profile_name}"
+            def apply_properties(group, model, spec, group_name)
+              group.name = group_name || "Profile Assembly: #{spec.profile_name}"
               unless spec.material_name.empty?
                 material = model.materials[spec.material_name]
                 group.material = material if material
