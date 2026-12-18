@@ -160,7 +160,9 @@ class BuildRbzTest < Minitest::Test
     require_statements = [
       "Sketchup.require 'dev_profile_assembly/core/builder.rb'",
       'Sketchup.require "dev_profile_assembly/core/builder.rb"',
-      'Sketchup.require %q(dev_profile_assembly/core/builder.rb)'
+      'Sketchup.require %q(dev_profile_assembly/core/builder.rb)',
+      '::Sketchup.require %q(dev_profile_assembly/core/builder.rb)',
+      'Sketchup.require "dev_profile_assembly/#{name}.rb"'
     ]
 
     require_statements.each_with_index do |statement, index|
@@ -266,6 +268,95 @@ class BuildRbzTest < Minitest::Test
     assert_match(/support path must omit \.rb/i, error.message)
   end
 
+  def test_preflight_rejects_root_support_path_missing_from_src
+    src = copy_src('root-missing-support')
+    root_path = File.join(src, 'dev_profile_assembly.rb')
+    content = File.read(root_path)
+    updated = content.sub("'dev_profile_assembly/main'", "'dev_profile_assembly/missing'")
+    refute_equal content, updated
+    File.write(root_path, updated)
+
+    error = assert_raises(PreflightError) do
+      Packager.build(src_dir: src, output_dir: File.join(@tmpdir, 'out-root-missing'))
+    end
+    assert_match(/support path not found in src/i, error.message)
+  end
+
+  def test_preflight_rejects_metadata_assignment_on_non_extension_object
+    root_sources = [
+      <<~RUBY,
+        # frozen_string_literal: true
+
+        module DevName
+          module ProfileAssembly
+            ex = SketchupExtension.new('Profile Assembly', 'dev_profile_assembly/main')
+            ex.version = '0.1.0'
+            Sketchup.active_model.name = 'DevName'
+            Sketchup.register_extension(ex, true)
+          end
+        end
+      RUBY
+      <<~RUBY
+        # frozen_string_literal: true
+
+        module DevName
+          module ProfileAssembly
+            ex = SketchupExtension.new('Profile Assembly', 'dev_profile_assembly/main')
+            ex.version = '0.1.0'
+            ex.unsupported_attribute = 'value'
+            Sketchup.register_extension(ex, true)
+          end
+        end
+      RUBY
+    ]
+
+    root_sources.each_with_index do |root_source, index|
+      src = copy_src("metadata-bind-#{index}")
+      File.write(File.join(src, 'dev_profile_assembly.rb'), root_source)
+
+      error = assert_raises(PreflightError) do
+        Packager.build(src_dir: src, output_dir: File.join(@tmpdir, "out-bind-#{index}"))
+      end
+      assert_match(/non-registration/i, error.message)
+    end
+  end
+
+  def test_preflight_rejects_register_extension_with_non_extension_argument
+    src = copy_src('register-nil')
+    File.write(
+      File.join(src, 'dev_profile_assembly.rb'),
+      <<~RUBY
+        # frozen_string_literal: true
+
+        module DevName
+          module ProfileAssembly
+            ex = SketchupExtension.new('Profile Assembly', 'dev_profile_assembly/main')
+            ex.version = '0.1.0'
+            Sketchup.register_extension(nil, true)
+          end
+        end
+      RUBY
+    )
+
+    error = assert_raises(PreflightError) do
+      Packager.build(src_dir: src, output_dir: File.join(@tmpdir, 'out-register-nil'))
+    end
+    assert_match(/SketchupExtension/i, error.message)
+  end
+
+  def test_extract_version_ignores_commented_version_before_actual_assignment
+    src = copy_src('commented-version')
+    root_path = File.join(src, 'dev_profile_assembly.rb')
+    lines = File.read(root_path).lines
+    index = lines.index { |line| line.include?('SketchupExtension.new') }
+    refute_nil index
+    lines.insert(index + 1, "      # ex.version = '9.9.9'\n")
+    File.write(root_path, lines.join)
+
+    archive = Packager.build(src_dir: src, output_dir: File.join(@tmpdir, 'out-comment-version'))
+    assert_equal 'dev_profile_assembly-v0.1.0.rbz', File.basename(archive)
+  end
+
   def test_preflight_rejects_missing_root_version
     src = copy_src('missing-version')
     root_path = File.join(src, 'dev_profile_assembly.rb')
@@ -316,6 +407,48 @@ class BuildRbzTest < Minitest::Test
 
       error = assert_raises(PreflightError) do
         Packager.build(src_dir: src, output_dir: File.join(@tmpdir, "out-leak-#{index}"))
+      end
+      assert_match(/DevName::ProfileAssembly/, error.message)
+    end
+  end
+
+  def test_preflight_rejects_leak_in_module_devname_rescue_else_ensure
+    bad_sources = [
+      <<~RUBY,
+        module DevName
+          module ProfileAssembly
+          end
+        rescue StandardError
+          class Leak; end
+        end
+      RUBY
+      <<~RUBY,
+        module DevName
+          module ProfileAssembly
+          end
+        rescue StandardError
+          # noop
+        else
+          class LeakElse; end
+        end
+      RUBY
+      <<~RUBY
+        module DevName
+          module ProfileAssembly
+          end
+        ensure
+          class LeakEnsure; end
+        end
+      RUBY
+    ]
+
+    bad_sources.each_with_index do |source, index|
+      src = copy_src("bodystmt-leak-#{index}")
+      bad_file = File.join(src, 'dev_profile_assembly', 'core', 'leak.rb')
+      File.write(bad_file, source)
+
+      error = assert_raises(PreflightError) do
+        Packager.build(src_dir: src, output_dir: File.join(@tmpdir, "out-bodystmt-#{index}"))
       end
       assert_match(/DevName::ProfileAssembly/, error.message)
     end

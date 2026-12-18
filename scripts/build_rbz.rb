@@ -26,6 +26,7 @@ module DevName
         OUTPUT_TEMPLATE = 'dev_profile_assembly-v%<version>s.rbz'
         TEXT_EXTENSIONS = %w[.rb .html .svg .css .js .json .txt .md].freeze
         ALLOWED_ROOT_REQUIRES = %w[sketchup.rb extensions.rb].freeze
+        ALLOWED_METADATA_ATTRIBUTES = %w[version description creator copyright name].freeze
 
         ZIP_VERSION = 20
         UTF8_FLAG = 0x0800
@@ -222,7 +223,7 @@ module DevName
               raise PreflightError, "Missing support entry point src/#{MAIN_ENTRIES.first}"
             end
 
-            audit_root_entry!(root_entry)
+            audit_root_entry!(root_entry, entries)
             entries.each do |entry|
               audit_ruby_entry!(entry) if entry[:name].downcase.end_with?('.rb')
               audit_pdf_entry!(entry) if entry[:name].downcase.end_with?('.pdf')
@@ -278,37 +279,22 @@ module DevName
                   "Unexpected file outside #{SUPPORT_DIR}/: #{rel}"
           end
 
-          def audit_root_entry!(entry)
+          def audit_root_entry!(entry, entries)
             sexp = parse_sexp!(entry)
-            calls = collect_calls(sexp)
-            extension_call = calls.find do |call|
-              call[:receiver] == 'SketchupExtension' && call[:name] == 'new' &&
-                call[:args].size >= 2
-            end
-            if extension_call.nil?
-              raise PreflightError,
-                    "Root #{ROOT_FILE} must register a SketchupExtension"
-            end
+            state = {
+              extension_refs: Set.new,
+              extension_assignments: 0,
+              register_calls: 0,
+              entry_names: entries.map { |packaged| packaged[:name] }.to_set
+            }
+            validate_root_statements!(
+              program_statements(sexp), namespace: [], entry: entry, state: state
+            )
 
-            support_path = literal_string(extension_call[:args][1])
-            if support_path.nil? || support_path.empty?
-              raise PreflightError,
-                    "Root #{ROOT_FILE} must pass a literal support path to SketchupExtension.new"
-            end
-            if support_path.end_with?('.rb')
-              raise PreflightError,
-                    "Root #{ROOT_FILE} support path must omit .rb: #{support_path}"
-            end
+            return unless state[:extension_assignments].zero? || state[:register_calls].zero?
 
-            register_call = calls.find do |call|
-              call[:receiver] == 'Sketchup' && call[:name] == 'register_extension'
-            end
-            if register_call.nil?
-              raise PreflightError,
-                    "Root #{ROOT_FILE} must register a SketchupExtension"
-            end
-
-            validate_root_statements!(program_statements(sexp), namespace: [], entry: entry)
+            raise PreflightError,
+                  "Root #{ROOT_FILE} must register a SketchupExtension"
           end
 
           def audit_ruby_entry!(entry)
@@ -325,19 +311,19 @@ module DevName
             sexp
           end
 
-          def validate_root_statements!(statements, namespace:, entry:)
+          def validate_root_statements!(statements, namespace:, entry:, state:)
             normalize_statements(statements).each do |stmt|
               next if void_stmt?(stmt)
 
               case stmt[0]
               when :module
-                validate_root_module!(stmt, namespace, entry)
+                validate_root_module!(stmt, namespace, entry, state)
               when :command, :command_call, :method_add_arg
-                validate_root_call_statement!(stmt, entry)
+                validate_root_call_statement!(stmt, state)
               when :assign
-                validate_root_assignment!(stmt, entry)
+                validate_root_assignment!(stmt, state)
               when :if, :unless
-                validate_root_guard!(stmt, namespace, entry)
+                validate_root_guard!(stmt, namespace, entry, state)
               else
                 raise PreflightError,
                       "Root #{ROOT_FILE} contains non-registration logic: #{stmt[0]}"
@@ -345,18 +331,22 @@ module DevName
             end
           end
 
-          def validate_root_module!(stmt, namespace, entry)
+          def validate_root_module!(stmt, namespace, entry, state)
             const_name = constant_name(stmt[1])
             body_statements = bodystmt_statements(stmt[2])
             if namespace.empty? && const_name == 'DevName'
-              validate_root_statements!(body_statements, namespace: ['DevName'], entry: entry)
+              validate_root_statements!(
+                body_statements, namespace: ['DevName'], entry: entry, state: state
+              )
             elsif namespace.empty? && const_name == 'DevName::ProfileAssembly'
               validate_root_statements!(
-                body_statements, namespace: %w[DevName ProfileAssembly], entry: entry
+                body_statements, namespace: %w[DevName ProfileAssembly],
+                entry: entry, state: state
               )
             elsif namespace == ['DevName'] && const_name == 'ProfileAssembly'
               validate_root_statements!(
-                body_statements, namespace: %w[DevName ProfileAssembly], entry: entry
+                body_statements, namespace: %w[DevName ProfileAssembly],
+                entry: entry, state: state
               )
             else
               raise PreflightError,
@@ -364,49 +354,49 @@ module DevName
             end
           end
 
-          def validate_root_call_statement!(stmt, entry)
+          def validate_root_call_statement!(stmt, state)
             calls = collect_calls(stmt)
             if calls.empty?
               raise PreflightError, "Root #{ROOT_FILE} contains non-registration logic"
             end
 
-            calls.each do |call|
-              next if allowed_root_call?(call)
-
-              raise PreflightError,
-                    "Root #{ROOT_FILE} contains non-registration logic: #{describe_call(call)}"
-            end
+            calls.each { |call| validate_root_call!(call, state) }
           end
 
-          def validate_root_assignment!(stmt, entry)
+          def validate_root_assignment!(stmt, state)
             lhs = stmt[1]
             rhs = stmt[2]
             calls = collect_calls(rhs)
-            calls.each do |call|
-              next if allowed_root_call?(call)
-
-              raise PreflightError,
-                    "Root #{ROOT_FILE} contains non-registration logic: #{describe_call(call)}"
-            end
+            calls.each { |call| validate_root_call!(call, state) }
 
             case lhs[0]
-            when :var_field
-              extension_new = calls.any? do |call|
-                call[:receiver] == 'SketchupExtension' && call[:name] == 'new'
+            when :var_field, :const_path_field
+              extension_call = extension_new_call_from_node(rhs)
+              ref_name = assignment_ref_name(lhs)
+              if extension_call.nil? || ref_name.nil?
+                raise PreflightError,
+                      "Root #{ROOT_FILE} contains non-registration logic: assignment"
               end
-              return if extension_new
-
-              raise PreflightError, "Root #{ROOT_FILE} contains non-registration logic: assignment"
+              validate_extension_support_path!(extension_call, state)
+              state[:extension_refs] << ref_name
+              state[:extension_assignments] += 1
             when :field
-              return if simple_root_value?(rhs)
-
-              raise PreflightError, "Root #{ROOT_FILE} contains non-registration logic: field assignment"
+              receiver_name, attr_name = field_assignment_info(lhs)
+              allowed = receiver_name &&
+                        state[:extension_refs].include?(receiver_name) &&
+                        ALLOWED_METADATA_ATTRIBUTES.include?(attr_name) &&
+                        simple_root_value?(rhs)
+              unless allowed
+                raise PreflightError,
+                      "Root #{ROOT_FILE} contains non-registration logic: field assignment"
+              end
             else
-              raise PreflightError, "Root #{ROOT_FILE} contains non-registration logic: assignment"
+              raise PreflightError,
+                    "Root #{ROOT_FILE} contains non-registration logic: assignment"
             end
           end
 
-          def validate_root_guard!(stmt, namespace, entry)
+          def validate_root_guard!(stmt, namespace, entry, state)
             condition_calls = collect_calls(stmt[1])
             unless condition_calls.any? do |call|
               call[:receiver].nil? && call[:name] == 'file_loaded?'
@@ -414,29 +404,109 @@ module DevName
               raise PreflightError, "Root #{ROOT_FILE} contains non-registration logic: guard"
             end
 
-            condition_calls.each do |call|
-              next if allowed_root_call?(call)
-
-              raise PreflightError,
-                    "Root #{ROOT_FILE} contains non-registration logic: #{describe_call(call)}"
-            end
-
-            validate_root_statements!(stmt[2], namespace: namespace, entry: entry)
-            validate_root_statements!(stmt[3], namespace: namespace, entry: entry)
+            condition_calls.each { |call| validate_root_call!(call, state) }
+            validate_root_statements!(
+              stmt[2], namespace: namespace, entry: entry, state: state
+            )
+            validate_root_statements!(
+              stmt[3], namespace: namespace, entry: entry, state: state
+            )
           end
 
-          def allowed_root_call?(call)
+          def validate_root_call!(call, state)
             receiver = call[:receiver]
             name = call[:name]
             if receiver.nil? && name == 'require'
-              return call[:args].size == 1 &&
-                     ALLOWED_ROOT_REQUIRES.include?(literal_string(call[:args].first))
+              allowed = call[:args].size == 1 &&
+                        ALLOWED_ROOT_REQUIRES.include?(literal_string(call[:args].first))
+              return if allowed
+            elsif receiver.nil? && %w[file_loaded file_loaded?].include?(name)
+              return
+            elsif receiver == 'SketchupExtension' && name == 'new'
+              validate_extension_support_path!(call, state)
+              return
+            elsif receiver == 'Sketchup' && name == 'register_extension'
+              ref_name = expression_ref_name(call[:args].first)
+              unless ref_name && state[:extension_refs].include?(ref_name)
+                raise PreflightError,
+                      "Root #{ROOT_FILE} must register a SketchupExtension created by SketchupExtension.new"
+              end
+              state[:register_calls] += 1
+              return
             end
-            return true if receiver.nil? && %w[file_loaded file_loaded?].include?(name)
-            return true if receiver == 'SketchupExtension' && name == 'new'
-            return true if receiver == 'Sketchup' && name == 'register_extension'
 
-            false
+            raise PreflightError,
+                  "Root #{ROOT_FILE} contains non-registration logic: #{describe_call(call)}"
+          end
+
+          def validate_extension_support_path!(call, state)
+            support_path = literal_string(call[:args][1])
+            if support_path.nil? || support_path.empty?
+              raise PreflightError,
+                    "Root #{ROOT_FILE} must pass a literal support path to SketchupExtension.new"
+            end
+            if support_path.end_with?('.rb')
+              raise PreflightError,
+                    "Root #{ROOT_FILE} support path must omit .rb: #{support_path}"
+            end
+
+            candidates = ["#{support_path}.rb", "#{support_path}.rbe"]
+            return if candidates.any? { |candidate| state[:entry_names].include?(candidate) }
+
+            raise PreflightError,
+                  "Root #{ROOT_FILE} support path not found in src/: #{support_path}"
+          end
+
+          def extension_new_call_from_node(node)
+            return nil unless node.is_a?(Array)
+
+            call = case node[0]
+                   when :method_add_arg
+                     call_from_callee(node[1], extract_call_args(node[2]))
+                   when :command_call
+                     call_from_receiver(node[1], node[3], extract_call_args(node[4]))
+                   end
+            return nil unless call
+            return nil unless call[:receiver] == 'SketchupExtension' &&
+                              call[:name] == 'new' && call[:args].size >= 2
+
+            call
+          end
+
+          def assignment_ref_name(lhs)
+            return nil unless lhs.is_a?(Array)
+
+            case lhs[0]
+            when :var_field
+              token = lhs[1]
+              return nil unless token.is_a?(Array) && token[1].is_a?(String)
+
+              %i[@ident @const].include?(token[0]) ? token[1] : nil
+            when :const_path_field
+              left = constant_name(lhs[1])
+              right = token_text(lhs[2])
+              left && right ? "#{left}::#{right}" : nil
+            end
+          end
+
+          def expression_ref_name(node)
+            return nil unless node.is_a?(Array)
+
+            case node[0]
+            when :var_ref, :vcall
+              token = node[1]
+              return nil unless token.is_a?(Array) && token[1].is_a?(String)
+
+              %i[@ident @const].include?(token[0]) ? token[1] : nil
+            when :const_path_ref, :top_const_ref
+              constant_name(node)
+            end
+          end
+
+          def field_assignment_info(lhs)
+            return [nil, nil] unless lhs.is_a?(Array) && lhs[0] == :field
+
+            [expression_ref_name(lhs[1]), token_text(lhs[3])]
           end
 
           def simple_root_value?(node)
@@ -515,8 +585,7 @@ module DevName
               next unless call[:receiver] == 'Sketchup' && call[:name] == 'require'
 
               call[:args].each do |arg|
-                value = literal_string(arg)
-                next if value.nil? || !value.end_with?('.rb')
+                next unless string_literal_ends_with_rb?(arg)
 
                 raise PreflightError,
                       "#{entry[:name]} uses Sketchup.require with a .rb extension"
@@ -530,6 +599,29 @@ module DevName
 
           def bodystmt_statements(node)
             if node.is_a?(Array) && node[0] == :bodystmt
+              normalize_statements(node[1]) +
+                rescue_branch_statements(node[2]) +
+                normalize_statements(node[3]) +
+                ensure_branch_statements(node[4])
+            else
+              normalize_statements(node)
+            end
+          end
+
+          def rescue_branch_statements(node)
+            return [] if node.nil?
+
+            if node.is_a?(Array) && node[0] == :rescue
+              normalize_statements(node[3]) + rescue_branch_statements(node[4])
+            else
+              normalize_statements(node)
+            end
+          end
+
+          def ensure_branch_statements(node)
+            return [] if node.nil?
+
+            if node.is_a?(Array) && node[0] == :ensure
               normalize_statements(node[1])
             else
               normalize_statements(node)
@@ -559,6 +651,8 @@ module DevName
               left = constant_name(node[1])
               right = token_text(node[2])
               left && right ? "#{left}::#{right}" : nil
+            when :top_const_ref
+              token_text(node[1])
             when :var_ref
               token = node[1]
               token.is_a?(Array) && token[0] == :@const ? token[1] : nil
@@ -633,7 +727,7 @@ module DevName
               return nil unless token.is_a?(Array) && token[1].is_a?(String)
 
               %i[@const @ident].include?(token[0]) ? token[1] : nil
-            when :const_path_ref
+            when :const_path_ref, :top_const_ref
               constant_name(node)
             end
           end
@@ -668,6 +762,23 @@ module DevName
             end
 
             parts.map { |part| part[1] }.join
+          end
+
+          def string_literal_ends_with_rb?(node)
+            return false unless node.is_a?(Array) && node[0] == :string_literal
+
+            content = node[1]
+            return false unless content.is_a?(Array) && content[0] == :string_content
+
+            parts = content[1..] || []
+            if parts.all? { |part| part.is_a?(Array) && part[0] == :@tstring_content }
+              return parts.map { |part| part[1] }.join.end_with?('.rb')
+            end
+
+            last_literal = parts.reverse.find do |part|
+              part.is_a?(Array) && part[0] == :@tstring_content
+            end
+            !last_literal.nil? && last_literal[1].end_with?('.rb')
           end
 
           def token_text(token)
@@ -714,10 +825,47 @@ module DevName
           def extract_version(entries)
             root_entry = entries.find { |entry| entry[:name] == ROOT_FILE }
             source = utf8_source(root_entry)
-            match = source.match(/\.version\s*=\s*['"]([^'"]+)['"]/)
-            raise PreflightError, "Unable to read extension version from #{ROOT_FILE}" if match.nil?
+            sexp = Ripper.sexp(source)
+            if sexp.nil?
+              raise PreflightError, "Unable to read extension version from #{ROOT_FILE}"
+            end
 
-            match[1].strip
+            extension_refs = Set.new
+            each_sexp_node(sexp) do |node|
+              next unless node[0] == :assign
+
+              ref_name = assignment_ref_name(node[1])
+              next unless ref_name && extension_new_call_from_node(node[2])
+
+              extension_refs << ref_name
+            end
+
+            versions = []
+            each_sexp_node(sexp) do |node|
+              next unless node[0] == :assign && node[1].is_a?(Array) && node[1][0] == :field
+
+              receiver_name, attr_name = field_assignment_info(node[1])
+              next unless attr_name == 'version' && extension_refs.include?(receiver_name)
+
+              value = literal_string(node[2])
+              versions << value.strip if value
+            end
+
+            version = versions.last
+            if version.nil? || version.empty?
+              raise PreflightError, "Unable to read extension version from #{ROOT_FILE}"
+            end
+
+            version
+          end
+
+          def each_sexp_node(node, &block)
+            return unless node.is_a?(Array)
+
+            yield node
+            node.each do |child|
+              each_sexp_node(child, &block) if child.is_a?(Array)
+            end
           end
 
           def validate_entry_name!(name)
