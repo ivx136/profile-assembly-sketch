@@ -1,7 +1,10 @@
 # frozen_string_literal: true
 
 require 'minitest/autorun'
+require 'fileutils'
 require 'json'
+require 'open3'
+require 'tmpdir'
 
 src_root = File.expand_path('../../src', __dir__)
 $LOAD_PATH.unshift(src_root) unless $LOAD_PATH.include?(src_root)
@@ -230,6 +233,15 @@ unless defined?(Geom::Vector3d)
   Z_AXIS = Geom::Vector3d.new(0, 0, 1) unless defined?(Z_AXIS)
 end
 
+VK_RIGHT = 39 unless defined?(VK_RIGHT)
+VK_LEFT = 37 unless defined?(VK_LEFT)
+VK_UP = 38 unless defined?(VK_UP)
+CONSTRAIN_MODIFIER_KEY = 16 unless defined?(CONSTRAIN_MODIFIER_KEY)
+GL_LINE_STRIP = 3 unless defined?(GL_LINE_STRIP)
+SB_PROMPT = 0 unless defined?(SB_PROMPT)
+SB_VCB_LABEL = 1 unless defined?(SB_VCB_LABEL)
+SB_VCB_VALUE = 2 unless defined?(SB_VCB_VALUE)
+
 unless defined?(Sketchup)
   module Sketchup; end
 end
@@ -253,8 +265,33 @@ end
 module Sketchup
   Model = Class.new unless const_defined?(:Model, false)
   Edge = Class.new unless const_defined?(:Edge, false)
+  Face = Class.new unless const_defined?(:Face, false)
   Entities = Class.new unless const_defined?(:Entities, false)
   ComponentDefinition = Class.new unless const_defined?(:ComponentDefinition, false)
+
+  unless const_defined?(:InputPoint, false)
+    class InputPoint
+      attr_reader :position
+
+      def initialize(point = nil)
+        @position = point
+      end
+
+      def clear
+        @position = nil
+      end
+
+      def valid?
+        !@position.nil?
+      end
+
+      alias display? valid?
+
+      def tooltip
+        valid? ? 'Endpoint' : ''
+      end
+    end
+  end
 end
 
 unless Sketchup.const_defined?(:Group, false)
@@ -287,6 +324,18 @@ module UI
       STYLE_DIALOG = 0 unless const_defined?(:STYLE_DIALOG, false)
     end
   end
+
+  unless respond_to?(:openpanel)
+    def self.openpanel(*_args)
+      nil
+    end
+  end
+
+  unless respond_to?(:savepanel)
+    def self.savepanel(*_args)
+      nil
+    end
+  end
 end
 
 require 'dev_profile_assembly/ui/dialog_controller'
@@ -298,10 +347,27 @@ class DialogControllerTest < Minitest::Test
   AttributeStore = DevName::ProfileAssembly::Core::Schema::AttributeStore
   Builder = DevName::ProfileAssembly::Core::Builder
   AssemblyBuilder = DevName::ProfileAssembly::Core::AssemblyBuilder
+  PresetStore = DevName::ProfileAssembly::Core::Library::PresetStore
+  PathDrawTool = DevName::ProfileAssembly::UI::Tools::PathDrawTool
   PathError = DevName::ProfileAssembly::Core::Geometry::PathError
   GeometryError = DevName::ProfileAssembly::Core::Geometry::GeometryError
 
   FakeVertex = Struct.new(:position)
+  FakeLoop = Struct.new(:vertices)
+
+  class FakeFace < Sketchup::Face
+    attr_reader :outer_loop, :loops
+
+    def initialize(points, valid: true, holes: 0)
+      @outer_loop = FakeLoop.new(points.map { |point| FakeVertex.new(point) })
+      @loops = [@outer_loop] + Array.new(holes)
+      @valid = valid
+    end
+
+    def valid?
+      @valid
+    end
+  end
 
   class FakeEdge < Sketchup::Edge
     attr_reader :start, :end
@@ -352,11 +418,17 @@ class DialogControllerTest < Minitest::Test
 
   class FakeModel < Sketchup::Model
     attr_accessor :selection
-    attr_reader :definitions
+    attr_reader :definitions, :selected_tools
 
     def initialize(selection: [], definitions: [])
       @selection = selection
       @definitions = definitions
+      @selected_tools = []
+    end
+
+    def select_tool(tool)
+      @selected_tools << tool
+      tool
     end
   end
 
@@ -439,7 +511,11 @@ class DialogControllerTest < Minitest::Test
     @restorers = []
     @dialogs = []
     @model = FakeModel.new
+    @preset_tmpdir = Dir.mktmpdir('dialog-controller-presets')
+    @outside_tmpdirs = []
+    @preset_store = PresetStore.new(base_dir: @preset_tmpdir)
     DialogController.close
+    DialogController.preset_store = @preset_store
 
     test_case = self
     stub_singleton(::UI::HtmlDialog, :new) do |**opts|
@@ -452,8 +528,19 @@ class DialogControllerTest < Minitest::Test
 
   def teardown
     DialogController.close
+    DialogController.preset_store = nil
   ensure
     @restorers.reverse_each(&:call)
+    FileUtils.rm_rf(@preset_tmpdir) if @preset_tmpdir && Dir.exist?(@preset_tmpdir)
+    @outside_tmpdirs.each do |dir|
+      FileUtils.rm_rf(dir) if dir && Dir.exist?(dir)
+    end
+  end
+
+  def make_outside_tmpdir
+    dir = Dir.mktmpdir('dialog-controller-outside')
+    @outside_tmpdirs << dir
+    dir
   end
 
   def stub_singleton(target, method_name, &replacement)
@@ -1157,5 +1244,1047 @@ class DialogControllerTest < Minitest::Test
     ].each do |callback_name|
       assert_includes html, "'#{callback_name}'"
     end
+  end
+
+  def test_initial_payload_includes_user_presets_and_falls_back_on_store_error
+    @preset_store.save('profile', 'My L-Angle', ProfileSpec.new(preset: 'l_angle', width_mm: 80, height_mm: 120))
+    @preset_store.save('assembly', 'Custom Rail', AssemblySpec.preset('simple_railing'))
+
+    dialog = open_ready_dialog
+    payload = dialog.last_dispatch[:payload]
+
+    assert_equal %w[skip overwrite rename], payload['preset_conflict_modes']
+    assert_equal ['My L-Angle'], payload.dig('user_presets', 'profile').map { |item| item['name'] }
+    assert_equal ['Custom Rail'], payload.dig('user_presets', 'assembly').map { |item| item['name'] }
+
+    broken_store = Object.new
+    broken_store.define_singleton_method(:list) { |_kind| raise PresetStore::LibraryError, 'Corrupt index' }
+    DialogController.close
+    DialogController.preset_store = broken_store
+
+    reopened = open_ready_dialog
+    fallback_payload = reopened.last_dispatch[:payload]
+    assert_equal({ 'profile' => [], 'assembly' => [] }, fallback_payload['user_presets'])
+  end
+
+  def test_start_draw_path_profile_and_assembly_lifecycle_and_fail_fast_errors
+    dialog = open_ready_dialog
+    assert_empty @model.selected_tools
+
+    # 1. Profile mode happy path & tool callbacks
+    profile_hash = ProfileSpec.new(profile_name: 'Draw L', preset: 'l_angle', width_mm: 90, height_mm: 140).to_h
+    dialog.trigger(
+      'start_draw_path',
+      JSON.generate({ mode: 'profile', spec: profile_hash, request_id: 11 })
+    )
+    assert_equal 1, @model.selected_tools.size
+    profile_tool = @model.selected_tools.last
+    assert_kind_of PathDrawTool, profile_tool
+
+    start_msg = dialog.last_dispatch
+    assert_equal 'onToolStatus', start_msg[:handler]
+    assert start_msg[:payload]['ok']
+    assert start_msg[:payload]['active']
+    assert_equal 'active', start_msg[:payload]['status']
+    assert_equal 'profile', start_msg[:payload]['mode']
+    assert_equal 11, start_msg[:payload]['request_id']
+
+    profile_result = {
+      group: FakeGroup.new(name: 'Profile Assembly: Draw L', entity_id: 501),
+      face_count: 16,
+      edge_count: 24,
+      closed: false
+    }
+    profile_tool.instance_variable_get(:@on_complete).call(profile_result)
+    status_msg, build_msg = dialog.dispatches.last(2)
+    assert_equal 'onToolStatus', status_msg[:handler]
+    assert status_msg[:payload]['ok']
+    assert_equal 'completed', status_msg[:payload]['status']
+    assert_equal 11, status_msg[:payload]['request_id']
+    assert_equal 'Profile Assembly: Draw L', status_msg[:payload]['group_name']
+
+    assert_equal 'onBuildResult', build_msg[:handler]
+    assert build_msg[:payload]['ok']
+    assert_equal 'profile', build_msg[:payload]['mode']
+    assert_equal 'draw_path', build_msg[:payload]['action']
+    assert_equal 'draw_path', build_msg[:payload]['source']
+    assert_equal 11, build_msg[:payload]['tool_request_id']
+    assert_equal 16, build_msg[:payload]['face_count']
+
+    profile_tool.instance_variable_get(:@on_error).call('180-degree reversal in path is not supported.')
+    err_tool_msg, err_build_msg = dialog.dispatches.last(2)
+    assert_equal 'onToolStatus', err_tool_msg[:handler]
+    refute err_tool_msg[:payload]['ok']
+    assert_equal 'error', err_tool_msg[:payload]['status']
+    assert_equal 11, err_tool_msg[:payload]['request_id']
+    assert_equal 'onBuildResult', err_build_msg[:handler]
+    refute err_build_msg[:payload]['ok']
+    assert_equal 'draw_path', err_build_msg[:payload]['action']
+    assert_equal 'draw_path', err_build_msg[:payload]['source']
+    assert_equal 11, err_build_msg[:payload]['tool_request_id']
+
+    profile_tool.instance_variable_get(:@on_cancel).call(:escape)
+    cancel_msg = dialog.last_dispatch
+    assert_equal 'onToolStatus', cancel_msg[:handler]
+    assert cancel_msg[:payload]['ok']
+    refute cancel_msg[:payload]['active']
+    assert_equal 'cancelled', cancel_msg[:payload]['status']
+    assert_equal 'escape', cancel_msg[:payload]['reason']
+    assert_equal 11, cancel_msg[:payload]['request_id']
+
+    # 2. Assembly mode happy path
+    asm_hash = AssemblySpec.preset('fence_panel').to_h
+    dialog.trigger(
+      'start_draw_path',
+      JSON.generate({ mode: 'assembly', spec: asm_hash, request_id: 12 })
+    )
+    assert_equal 2, @model.selected_tools.size
+    asm_tool = @model.selected_tools.last
+    assert_kind_of PathDrawTool, asm_tool
+    assert_equal 'assembly', dialog.last_dispatch[:payload]['mode']
+
+    asm_tool.instance_variable_get(:@on_complete).call(
+      group: FakeGroup.new(name: 'Assembly: Fence Panel', entity_id: 601),
+      profile_count: 1,
+      component_count: 3,
+      span_count: 2,
+      face_count: 48,
+      closed: true,
+      schema_version: '2.0'
+    )
+    asm_tool_msg, asm_build_msg = dialog.dispatches.last(2)
+    assert_equal 'onToolStatus', asm_tool_msg[:handler]
+    assert_equal 'completed', asm_tool_msg[:payload]['status']
+    assert_equal 'assembly', asm_tool_msg[:payload]['mode']
+    assert_equal 12, asm_tool_msg[:payload]['request_id']
+    assert_equal 'onBuildResult', asm_build_msg[:handler]
+    assert asm_build_msg[:payload]['ok']
+    assert_equal 'assembly', asm_build_msg[:payload]['mode']
+    assert_equal 'draw_path', asm_build_msg[:payload]['action']
+    assert_equal 'draw_path', asm_build_msg[:payload]['source']
+    assert_equal 12, asm_build_msg[:payload]['tool_request_id']
+    assert_equal '2.0', asm_build_msg[:payload]['schema_version']
+
+    # 3. Fail-fast validation & missing model errors
+    bad_cases = [
+      JSON.generate({ mode: 'unknown', spec: profile_hash, request_id: 13 }),
+      JSON.generate({ mode: 'profile', request_id: 14 }),
+      JSON.generate({ mode: 'profile', spec: profile_hash.merge('width_mm' => -5), request_id: 15 }),
+      JSON.generate({ mode: 'assembly', spec: { 'assembly_name' => 'Empty' }, request_id: 16 }),
+      JSON.generate({ mode: 'profile', spec: profile_hash, extra: true }),
+      '{bad_json'
+    ]
+    bad_cases.each do |payload|
+      dialog.trigger('start_draw_path', payload)
+      err = dialog.last_dispatch
+      assert_equal 'onToolStatus', err[:handler]
+      refute err[:payload]['ok']
+      refute err[:payload]['active']
+      assert_equal 'error', err[:payload]['status']
+    end
+    assert_equal 2, @model.selected_tools.size
+
+    @model = nil
+    dialog.trigger('start_draw_path', JSON.generate({ mode: 'profile', spec: profile_hash, request_id: 17 }))
+    no_model_err = dialog.last_dispatch
+    refute no_model_err[:payload]['ok']
+    assert_equal 17, no_model_err[:payload]['request_id']
+
+    # 4. Stale dialog isolation for tool callbacks after close/reopen
+    @model = FakeModel.new
+    dialog.simulate_window_x_close
+    new_dialog = open_ready_dialog
+    before = new_dialog.scripts.size
+    profile_tool.instance_variable_get(:@on_complete).call(profile_result)
+    profile_tool.instance_variable_get(:@on_cancel).call(:escape)
+    profile_tool.instance_variable_get(:@on_error).call('late error')
+    assert_equal before, new_dialog.scripts.size
+  end
+
+  def test_pick_face_profile_happy_path_and_fail_fast_errors
+    dialog = open_ready_dialog
+    l_face = FakeFace.new(
+      [
+        pt(0, 0, 0),
+        pt(80, 0, 0),
+        pt(80, 0, 10),
+        pt(20, 0, 10),
+        pt(20, 0, 50),
+        pt(0, 0, 50)
+      ]
+    )
+    @model = FakeModel.new(selection: [FakeEdge.new(pt(0, 0, 0), pt(100, 0, 0)), l_face])
+
+    dialog.trigger('pick_face_profile')
+    msg = dialog.last_dispatch
+    assert_equal 'onFaceProfilePicked', msg[:handler]
+    payload = msg[:payload]
+    assert payload['ok']
+    assert_nil payload['request_id']
+    assert_in_delta 80.0, payload['width_mm'], 0.01
+    assert_in_delta 50.0, payload['height_mm'], 0.01
+    assert_equal 6, payload['vertex_count']
+    assert_kind_of Integer, payload['vertex_count']
+    spec = ProfileSpec.new(
+      preset: 'custom',
+      points_mm: payload['points_mm'],
+      width_mm: payload['width_mm'],
+      height_mm: payload['height_mm']
+    )
+    assert spec.valid?
+
+    dialog.trigger('pick_face_profile', JSON.generate({ request_id: 33 }))
+    req_msg = dialog.last_dispatch
+    assert_equal 'onFaceProfilePicked', req_msg[:handler]
+    assert req_msg[:payload]['ok']
+    assert_equal 33, req_msg[:payload]['request_id']
+
+    # Fail-fast cases
+    hole_face = FakeFace.new([pt(0, 0, 0), pt(50, 0, 0), pt(50, 40, 0), pt(0, 40, 0)], holes: 1)
+    [
+      FakeModel.new(selection: []),
+      FakeModel.new(selection: [l_face, FakeFace.new([pt(0, 0, 0), pt(40, 0, 0), pt(40, 40, 0)])]),
+      FakeModel.new(selection: [hole_face]),
+      nil
+    ].each_with_index do |bad_model, idx|
+      @model = bad_model
+      dialog.trigger('pick_face_profile', JSON.generate({ request_id: 40 + idx }))
+      err = dialog.last_dispatch
+      assert_equal 'onFaceProfilePicked', err[:handler]
+      refute err[:payload]['ok']
+      assert_equal 40 + idx, err[:payload]['request_id']
+      refute_empty err[:payload]['message']
+    end
+
+    @model = FakeModel.new(selection: [l_face])
+    ['{bad_json', JSON.generate({ request_id: 'bad' }), JSON.generate({ extra: 1 })].each do |bad_req|
+      dialog.trigger('pick_face_profile', bad_req)
+      err = dialog.last_dispatch
+      assert_equal 'onFaceProfilePicked', err[:handler]
+      refute err[:payload]['ok']
+    end
+  end
+
+  def test_user_preset_crud_callbacks_profile_and_assembly_via_tmpdir
+    dialog = open_ready_dialog
+    assert_equal File.expand_path(@preset_tmpdir), DialogController.preset_store.base_dir
+
+    custom_profile = ProfileSpec.new(
+      profile_name: 'Custom L <b>120</b>',
+      preset: 'custom',
+      points_mm: [[0, 0], [120, 0], [120, 25], [25, 25], [25, 100], [0, 100]],
+      width_mm: 120.0,
+      height_mm: 100.0
+    ).to_h
+
+    # Save profile preset
+    dialog.trigger(
+      'save_user_preset',
+      JSON.generate({ kind: 'profile', name: 'Custom L <b>120</b>', spec: custom_profile, request_id: 101 })
+    )
+    save_msg = dialog.last_dispatch
+    assert_equal 'onUserPresets', save_msg[:handler]
+    assert save_msg[:payload]['ok']
+    assert_equal 'save', save_msg[:payload]['action']
+    assert_equal 'profile', save_msg[:payload]['kind']
+    assert_equal 101, save_msg[:payload]['request_id']
+    saved_id = save_msg[:payload].dig('saved', 'id')
+    refute_empty saved_id
+    assert_equal 'Custom L <b>120</b>', save_msg[:payload].dig('saved', 'name')
+    assert_equal [saved_id], save_msg[:payload].dig('presets', 'profile').map { |item| item['id'] }
+
+    # List presets
+    dialog.trigger('list_user_presets', JSON.generate({ kind: 'profile', request_id: 102 }))
+    list_msg = dialog.last_dispatch
+    assert_equal 'onUserPresets', list_msg[:handler]
+    assert list_msg[:payload]['ok']
+    assert_equal 'list', list_msg[:payload]['action']
+    assert_equal 102, list_msg[:payload]['request_id']
+    assert_equal 1, list_msg[:payload].dig('presets', 'profile').size
+
+    # Load profile preset by ID
+    dialog.trigger(
+      'load_user_preset',
+      JSON.generate({ kind: 'profile', identifier: saved_id, request_id: 103 })
+    )
+    load_msg = dialog.last_dispatch
+    assert_equal 'onUserPresetLoaded', load_msg[:handler]
+    assert load_msg[:payload]['ok']
+    assert_equal 'profile', load_msg[:payload]['kind']
+    assert_equal 103, load_msg[:payload]['request_id']
+    assert_equal 'custom', load_msg[:payload].dig('spec', 'preset')
+    assert_equal [[0.0, 0.0], [120.0, 0.0], [120.0, 25.0], [25.0, 25.0], [25.0, 100.0], [0.0, 100.0]],
+                 load_msg[:payload].dig('spec', 'points_mm')
+
+    # Save & load assembly preset preserving optional profile_spec on non-custom span
+    optional_profile = ProfileSpec.new(profile_name: 'Optional', preset: 'l_angle', width_mm: 40, height_mm: 60)
+    asm_spec = AssemblySpec.new(
+      assembly_name: 'Bridge Rail',
+      component_members: [DevName::ProfileAssembly::Core::Schema::ComponentMemberSpec.new(member_name: 'Post')],
+      span_members: [
+        DevName::ProfileAssembly::Core::Schema::SpanMemberSpec.new(
+          member_name: 'Panel',
+          span_type: 'panel',
+          source_component_member: 'Post',
+          profile_spec: optional_profile
+        )
+      ]
+    ).to_h
+    dialog.trigger(
+      'save_user_preset',
+      JSON.generate({ kind: 'assembly', name: 'Bridge Rail', spec: asm_spec, request_id: 104 })
+    )
+    asm_save = dialog.last_dispatch
+    assert asm_save[:payload]['ok']
+    asm_id = asm_save[:payload].dig('saved', 'id')
+
+    dialog.trigger(
+      'load_user_preset',
+      JSON.generate({ kind: 'assembly', identifier: 'Bridge Rail', request_id: 105 })
+    )
+    asm_load = dialog.last_dispatch
+    assert_equal 'onUserPresetLoaded', asm_load[:handler]
+    assert asm_load[:payload]['ok']
+    assert_equal optional_profile.to_h, asm_load[:payload].dig('spec', 'span_members', 0, 'profile_spec')
+
+    # Delete profile preset & confirm missing after deletion
+    dialog.trigger(
+      'delete_user_preset',
+      JSON.generate({ kind: 'profile', identifier: saved_id, request_id: 106 })
+    )
+    del_msg = dialog.last_dispatch
+    assert_equal 'onUserPresets', del_msg[:handler]
+    assert del_msg[:payload]['ok']
+    assert_equal 'delete', del_msg[:payload]['action']
+    assert del_msg[:payload]['deleted']
+    assert_equal 106, del_msg[:payload]['request_id']
+    assert_empty del_msg[:payload].dig('presets', 'profile')
+
+    dialog.trigger(
+      'load_user_preset',
+      JSON.generate({ kind: 'profile', identifier: saved_id, request_id: 107 })
+    )
+    missing_msg = dialog.last_dispatch
+    assert_equal 'onUserPresetLoaded', missing_msg[:handler]
+    refute missing_msg[:payload]['ok']
+    assert_nil missing_msg[:payload]['spec']
+    assert_equal 107, missing_msg[:payload]['request_id']
+
+    # Fail-fast & path traversal rejections
+    dialog.trigger('save_user_preset', JSON.generate({ kind: 'invalid', name: 'X', spec: custom_profile, request_id: 108 }))
+    refute dialog.last_dispatch[:payload]['ok']
+    assert_equal 108, dialog.last_dispatch[:payload]['request_id']
+
+    dialog.trigger('save_user_preset', JSON.generate({ kind: 'profile', name: '  ', spec: custom_profile, request_id: 109 }))
+    refute dialog.last_dispatch[:payload]['ok']
+
+    dialog.trigger(
+      'save_user_preset',
+      JSON.generate({ kind: 'profile', name: 'Bad', spec: custom_profile.merge('width_mm' => -1), request_id: 110 })
+    )
+    refute dialog.last_dispatch[:payload]['ok']
+
+    dialog.trigger('load_user_preset', JSON.generate({ kind: 'assembly', identifier: '../outside', request_id: 111 }))
+    refute dialog.last_dispatch[:payload]['ok']
+
+    dialog.trigger('delete_user_preset', JSON.generate({ kind: 'assembly', identifier: '../outside', request_id: 112 }))
+    refute dialog.last_dispatch[:payload]['ok']
+    refute dialog.last_dispatch[:payload]['deleted']
+    assert_equal [asm_id], @preset_store.list('assembly').map { |item| item[:id] }
+  end
+
+  def test_export_and_import_user_presets_with_native_panel_stubs
+    dialog = open_ready_dialog
+    outside_dir = make_outside_tmpdir
+    export_path = File.join(outside_dir, 'exported_presets.json')
+
+    @preset_store.save('profile', 'Corner Curb', ProfileSpec.new(profile_name: 'Corner Curb', width_mm: 75, height_mm: 150))
+    @preset_store.save('assembly', 'Yard Railing', AssemblySpec.preset('simple_railing'))
+
+    # 1. Export cancel (nil and empty string)
+    [nil, '   '].each_with_index do |cancel_val, idx|
+      stub_singleton(::UI, :savepanel) { |*_args| cancel_val }
+      dialog.trigger('export_user_presets', JSON.generate({ request_id: 200 + idx }))
+      msg = dialog.last_dispatch
+      assert_equal 'onLibraryActionResult', msg[:handler]
+      assert msg[:payload]['ok']
+      assert_equal 'export', msg[:payload]['action']
+      assert msg[:payload]['cancelled']
+      assert_equal 200 + idx, msg[:payload]['request_id']
+    end
+
+    # 2. Export happy path
+    savepanel_args = []
+    stub_singleton(::UI, :savepanel) do |*args|
+      savepanel_args << args
+      export_path
+    end
+    dialog.trigger('export_user_presets', JSON.generate({ request_id: 202 }))
+    exp_msg = dialog.last_dispatch
+    assert_equal 'onLibraryActionResult', exp_msg[:handler]
+    assert exp_msg[:payload]['ok']
+    refute exp_msg[:payload]['cancelled']
+    assert_equal export_path, exp_msg[:payload]['path']
+    assert_equal 1, exp_msg[:payload]['profile_count']
+    assert_equal 1, exp_msg[:payload]['assembly_count']
+    assert_equal 202, exp_msg[:payload]['request_id']
+    assert_equal [['Export Profile Assembly Presets', '', 'profile_assembly_presets.json']], savepanel_args
+    assert File.exist?(export_path)
+
+    # 3. Import fail-fast invalid on_conflict before opening native dialog
+    openpanel_calls = 0
+    stub_singleton(::UI, :openpanel) do |*_args|
+      openpanel_calls += 1
+      export_path
+    end
+    dialog.trigger('import_user_presets', JSON.generate({ on_conflict: 'explode', request_id: 203 }))
+    bad_mode_msg = dialog.last_dispatch
+    assert_equal 'onLibraryActionResult', bad_mode_msg[:handler]
+    refute bad_mode_msg[:payload]['ok']
+    assert_equal 203, bad_mode_msg[:payload]['request_id']
+    assert_equal 0, openpanel_calls
+
+    # 4. Import cancel
+    stub_singleton(::UI, :openpanel) { |*_args| nil }
+    dialog.trigger('import_user_presets', JSON.generate({ on_conflict: 'skip', request_id: 204 }))
+    imp_cancel = dialog.last_dispatch
+    assert imp_cancel[:payload]['ok']
+    assert imp_cancel[:payload]['cancelled']
+    assert_equal 'import', imp_cancel[:payload]['action']
+
+    # 5. Import skip -> rename -> overwrite
+    openpanel_args = []
+    stub_singleton(::UI, :openpanel) do |*args|
+      openpanel_args << args
+      export_path
+    end
+
+    dialog.trigger('import_user_presets', JSON.generate({ on_conflict: 'skip', request_id: 205 }), 205)
+    skip_msg = dialog.last_dispatch
+    assert_equal 1, dialog.dispatches.count { |entry| entry[:handler] == 'onLibraryActionResult' && entry[:payload]['request_id'] == 205 }
+    refute dialog.dispatches.any? { |entry| entry[:handler] == 'onUserPresets' && entry[:payload]['action'] == 'import_refresh' }
+    assert_equal 'onLibraryActionResult', skip_msg[:handler]
+    assert skip_msg[:payload]['ok']
+    refute skip_msg[:payload]['cancelled']
+    assert_equal 2, skip_msg[:payload].dig('summary', 'skipped')
+    assert_equal [['Import Profile Assembly Presets', '', 'JSON Files|*.json||']], openpanel_args
+
+    dialog.trigger('import_user_presets', JSON.generate({ on_conflict: 'rename', request_id: 206 }), 206)
+    rename_msg = dialog.last_dispatch
+    assert_equal 'onLibraryActionResult', rename_msg[:handler]
+    assert_equal 2, rename_msg[:payload].dig('summary', 'renamed')
+    assert_equal 2, rename_msg[:payload].dig('presets', 'profile').size
+    assert_equal 2, rename_msg[:payload].dig('presets', 'assembly').size
+
+    dialog.trigger('import_user_presets', JSON.generate({ on_conflict: 'overwrite', request_id: 207 }), 207)
+    ow_msg = dialog.last_dispatch
+    assert_equal 'onLibraryActionResult', ow_msg[:handler]
+    assert ow_msg[:payload]['ok']
+    assert_equal 2, ow_msg[:payload].dig('summary', 'overwritten')
+
+    # 6. Import corrupt bundle JSON
+    corrupt_path = File.join(outside_dir, 'corrupt.json')
+    File.write(corrupt_path, '{broken_json')
+    stub_singleton(::UI, :openpanel) { |*_args| corrupt_path }
+    dialog.trigger('import_user_presets', JSON.generate({ on_conflict: 'skip', request_id: 208 }))
+    corrupt_msg = dialog.last_dispatch
+    assert_equal 'onLibraryActionResult', corrupt_msg[:handler]
+    refute corrupt_msg[:payload]['ok']
+    refute corrupt_msg[:payload]['cancelled']
+    assert_equal 208, corrupt_msg[:payload]['request_id']
+  end
+
+  def test_stale_dialog_and_pre_ready_block_all_m3_callbacks
+    d1 = DialogController.show
+    panel_calls = 0
+    stub_singleton(::UI, :openpanel) { |*_args| panel_calls += 1; nil }
+    stub_singleton(::UI, :savepanel) { |*_args| panel_calls += 1; nil }
+
+    profile_hash = ProfileSpec.new.to_h
+    trigger_all_m3 = lambda do |target_dialog|
+      target_dialog.trigger('start_draw_path', JSON.generate({ mode: 'profile', spec: profile_hash, request_id: 1 }))
+      target_dialog.trigger('pick_face_profile', JSON.generate({ request_id: 2 }))
+      target_dialog.trigger('list_user_presets', JSON.generate({ kind: 'profile', request_id: 3 }))
+      target_dialog.trigger(
+        'save_user_preset',
+        JSON.generate({ kind: 'profile', name: 'Blocked', spec: profile_hash, request_id: 4 })
+      )
+      target_dialog.trigger('load_user_preset', JSON.generate({ kind: 'profile', identifier: 'blocked', request_id: 5 }))
+      target_dialog.trigger('delete_user_preset', JSON.generate({ kind: 'profile', identifier: 'blocked', request_id: 6 }))
+      target_dialog.trigger('export_user_presets', JSON.generate({ request_id: 7 }))
+      target_dialog.trigger('import_user_presets', JSON.generate({ on_conflict: 'skip', request_id: 8 }))
+    end
+
+    # Pre-ready blocked
+    trigger_all_m3.call(d1)
+    assert_empty d1.scripts
+    assert_empty @model.selected_tools
+    assert_equal 0, panel_calls
+    assert_empty @preset_store.list('profile')
+
+    # Stale dialog blocked after close + reopen
+    d1.simulate_window_x_close
+    d2 = open_ready_dialog
+    before = d2.scripts.size
+    trigger_all_m3.call(d1)
+    assert_equal before, d2.scripts.size
+    assert_empty d1.scripts
+    assert_empty @model.selected_tools
+    assert_equal 0, panel_calls
+    assert_empty @preset_store.list('profile')
+  end
+
+  def test_dialog_html_exposes_m3_callbacks_controls_and_security_guards
+    html_path = File.expand_path('../../src/dev_profile_assembly/ui/dialog.html', __dir__)
+    html = File.read(html_path, encoding: 'UTF-8')
+
+    %w[
+      start_draw_path
+      pick_face_profile
+      list_user_presets
+      save_user_preset
+      load_user_preset
+      delete_user_preset
+      export_user_presets
+      import_user_presets
+    ].each do |callback_name|
+      assert_includes html, "'#{callback_name}'"
+    end
+
+    %w[
+      pickFaceBtn
+      drawProfilePathBtn
+      drawAsmPathBtn
+      toolStatusRow
+      toolStatus
+      userPresetLibraryCard
+      libraryKindBadge
+      refreshUserPresetsBtn
+      userPresetName
+      saveUserPresetBtn
+      userPresetSelect
+      loadUserPresetBtn
+      deleteUserPresetBtn
+      importConflictMode
+      importPresetsBtn
+      exportPresetsBtn
+      libraryStatus
+    ].each do |dom_id|
+      assert_includes html, "id=\"#{dom_id}\""
+    end
+
+    assert_includes html, 'new Map('
+    assert_includes html, 'new Set('
+    assert_includes html, 'Object.prototype.hasOwnProperty.call'
+    assert_includes html, 'window.sketchup[callbackName]'
+    refute_includes html, 'import_refresh'
+  end
+
+  def test_save_and_delete_succeed_with_refresh_warning_when_list_fails
+    dialog = open_ready_dialog
+    profile_hash = ProfileSpec.new(profile_name: 'Saved Keep', width_mm: 75, height_mm: 150).to_h
+
+    # Save succeeds even when refreshing assembly presets list fails
+    original_list = @preset_store.method(:list)
+    @preset_store.define_singleton_method(:list) do |kind|
+      raise PresetStore::LibraryError, 'Assembly index unreadable' if kind == 'assembly'
+
+      original_list.call(kind)
+    end
+
+    dialog.trigger(
+      'save_user_preset',
+      JSON.generate({ kind: 'profile', name: 'Saved Keep', spec: profile_hash, request_id: 301 }),
+      301
+    )
+    save_msg = dialog.last_dispatch
+    assert_equal 'onUserPresets', save_msg[:handler]
+    assert save_msg[:payload]['ok']
+    assert_equal 'save', save_msg[:payload]['action']
+    assert_equal 301, save_msg[:payload]['request_id']
+    assert_equal 'Saved Keep', save_msg[:payload].dig('saved', 'name')
+    assert_equal ['Saved Keep'], save_msg[:payload].dig('presets', 'profile').map { |item| item['name'] }
+    assert_nil save_msg[:payload].dig('presets', 'assembly')
+    assert_includes save_msg[:payload]['refresh_warning'], 'Assembly index unreadable'
+    assert_includes save_msg[:payload]['message'], 'Assembly index unreadable'
+
+    # Delete succeeds even when refreshing both profile & assembly lists fails
+    saved_id = save_msg[:payload].dig('saved', 'id')
+    @preset_store.define_singleton_method(:list) do |kind|
+      raise PresetStore::LibraryError, "Disk read failure for #{kind}"
+    end
+
+    dialog.trigger(
+      'delete_user_preset',
+      JSON.generate({ kind: 'profile', identifier: saved_id, request_id: 302 }),
+      302
+    )
+    del_msg = dialog.last_dispatch
+    assert_equal 'onUserPresets', del_msg[:handler]
+    assert del_msg[:payload]['ok']
+    assert_equal 'delete', del_msg[:payload]['action']
+    assert del_msg[:payload]['deleted']
+    assert_equal 302, del_msg[:payload]['request_id']
+    assert_nil del_msg[:payload].dig('presets', 'profile')
+    assert_nil del_msg[:payload].dig('presets', 'assembly')
+    assert_includes del_msg[:payload]['refresh_warning'], 'Disk read failure'
+    assert_nil @preset_store.get('profile', saved_id)
+  end
+
+  def test_malformed_and_lone_surrogate_json_echo_separate_bridge_request_id
+    dialog = open_ready_dialog
+    lone_surrogate_json = '{"kind":"profile","name":"\ud800","spec":{},"request_id":999}'
+    broken_json = '{broken'
+
+    [
+      ['load_assembly_preset', 'onAssemblyPreset', lone_surrogate_json],
+      ['load_selected_assembly', 'onAssemblyLoaded', broken_json],
+      ['start_draw_path', 'onToolStatus', lone_surrogate_json],
+      ['pick_face_profile', 'onFaceProfilePicked', broken_json],
+      ['list_user_presets', 'onUserPresets', broken_json],
+      ['save_user_preset', 'onUserPresets', lone_surrogate_json],
+      ['load_user_preset', 'onUserPresetLoaded', broken_json],
+      ['delete_user_preset', 'onUserPresets', lone_surrogate_json],
+      ['export_user_presets', 'onLibraryActionResult', broken_json],
+      ['import_user_presets', 'onLibraryActionResult', broken_json]
+    ].each_with_index do |(callback, expected_handler, bad_json), idx|
+      req_id = 700 + idx
+      dialog.trigger(callback, bad_json, req_id)
+      msg = dialog.last_dispatch
+      assert_equal expected_handler, msg[:handler], "Expected #{expected_handler} for #{callback}"
+      refute msg[:payload]['ok'], "Expected failure for #{callback}"
+      assert_equal req_id, msg[:payload]['request_id'], "Expected bridge request_id echoed for #{callback}"
+    end
+
+    # Mismatched bridge request_id vs payload request_id must fail-fast and still echo bridge request_id
+    dialog.trigger(
+      'save_user_preset',
+      JSON.generate({ kind: 'profile', name: 'Mismatch', spec: ProfileSpec.new.to_h, request_id: 999 }),
+      777
+    )
+    mismatch_msg = dialog.last_dispatch
+    assert_equal 'onUserPresets', mismatch_msg[:handler]
+    refute mismatch_msg[:payload]['ok']
+    assert_equal 777, mismatch_msg[:payload]['request_id']
+    assert_includes mismatch_msg[:payload]['message'], 'Mismatched request_id'
+  end
+
+  def test_dialog_html_js_behavior_pick_roundtrip_gating_and_lock_recovery
+    html_path = File.expand_path('../../src/dev_profile_assembly/ui/dialog.html', __dir__)
+    harness_js = <<~'JS'
+      const assert = require('assert');
+      const fs = require('fs');
+      const vm = require('vm');
+
+      const html = fs.readFileSync(process.argv[1], 'utf8');
+      const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+      assert(scriptMatch, 'Missing inline <script> in dialog.html');
+
+      function makeClassList(initial) {
+        const set = new Set(initial || []);
+        return {
+          add(...names) { names.forEach((n) => set.add(n)); },
+          remove(...names) { names.forEach((n) => set.delete(n)); },
+          toggle(name, force) {
+            if (force === undefined) {
+              if (set.has(name)) { set.delete(name); return false; }
+              set.add(name); return true;
+            }
+            if (force) { set.add(name); return true; }
+            set.delete(name); return false;
+          },
+          contains(name) { return set.has(name); }
+        };
+      }
+
+      const elementsById = new Map();
+      const formInputs = [];
+      const docListeners = new Map();
+
+      function makeElement(tag, id, attrs = {}) {
+        const listeners = new Map();
+        const children = [];
+        const node = {
+          tagName: String(tag).toUpperCase(),
+          id: id || '',
+          type: attrs.type || '',
+          value: attrs.value !== undefined ? String(attrs.value) : '',
+          checked: Boolean(attrs.checked),
+          disabled: Boolean(attrs.disabled),
+          textContent: '',
+          placeholder: attrs.placeholder || '',
+          title: '',
+          children,
+          classList: makeClassList(attrs.classes || []),
+          _attrs: new Map(),
+          get firstChild() { return children.length ? children[0] : null; },
+          appendChild(child) {
+            children.push(child);
+            if (node.tagName === 'SELECT' && child && child.tagName === 'OPTION' && children.length === 1 && !node.value) {
+              node.value = child.value;
+            }
+            return child;
+          },
+          removeChild(child) {
+            const idx = children.indexOf(child);
+            if (idx >= 0) { children.splice(idx, 1); }
+            return child;
+          },
+          setAttribute(k, v) { node._attrs.set(k, String(v)); },
+          getAttribute(k) { return node._attrs.has(k) ? node._attrs.get(k) : null; },
+          addEventListener(type, fn) {
+            if (!listeners.has(type)) { listeners.set(type, []); }
+            listeners.get(type).push(fn);
+          },
+          dispatchEvent(event) {
+            const evt = Object.assign({ preventDefault() {} }, event || {});
+            const list = listeners.get(evt.type) || [];
+            list.forEach((fn) => fn(evt));
+          },
+          click() { node.dispatchEvent({ type: 'click' }); },
+          querySelectorAll(selector) {
+            if (node.id === 'profileForm' && selector.includes('input')) { return formInputs; }
+            return [];
+          }
+        };
+        return node;
+      }
+
+      function parseAttrs(raw) {
+        const out = {};
+        const idM = raw.match(/\bid="([^"]+)"/);
+        const typeM = raw.match(/\btype="([^"]+)"/);
+        const valM = raw.match(/\bvalue="([^"]*)"/);
+        if (idM) { out.id = idM[1]; }
+        if (typeM) { out.type = typeM[1]; }
+        if (valM) { out.value = valM[1]; }
+        out.checked = /\bchecked\b/.test(raw);
+        out.disabled = /\bdisabled\b/.test(raw);
+        const clsM = raw.match(/\bclass="([^"]+)"/);
+        if (clsM) { out.classes = clsM[1].split(/\s+/).filter(Boolean); }
+        return out;
+      }
+
+      const tagRegex = /<(input|select|textarea|button|div|span|form|svg)\b([^>]*)>/gi;
+      let m;
+      while ((m = tagRegex.exec(html)) !== null) {
+        const tag = m[1].toLowerCase();
+        const attrs = parseAttrs(m[2]);
+        if (!attrs.id) { continue; }
+        const el = makeElement(tag, attrs.id, attrs);
+        if (tag === 'select') {
+          const slice = html.slice(m.index, html.indexOf('</select>', m.index));
+          const optM = slice.match(/<option\b[^>]*value="([^"]*)"/);
+          if (optM) { el.value = optM[1]; }
+        } else if (tag === 'textarea') {
+          const closeIdx = html.indexOf('</textarea>', m.index);
+          const openEnd = html.indexOf('>', m.index) + 1;
+          if (closeIdx > openEnd) { el.value = html.slice(openEnd, closeIdx); }
+        }
+        elementsById.set(attrs.id, el);
+        if (tag === 'input' || tag === 'select' || tag === 'textarea') {
+          if (['preset', 'profile_name', 'width_mm', 'height_mm', 'thickness_mm', 'points_mm',
+               'anchor', 'rotation_deg', 'offset_x_mm', 'offset_y_mm', 'soften_angle_deg',
+               'material_name', 'tag_name', 'mirror_x', 'cap_ends'].includes(attrs.id)) {
+            formInputs.push(el);
+          }
+        }
+      }
+
+      const rubyCalls = [];
+      const sketchupBridge = {};
+      [
+        'ready', 'get_selection_info', 'build_profile', 'load_assembly_preset',
+        'load_selected_assembly', 'build_assembly', 'update_assembly',
+        'start_draw_path', 'pick_face_profile', 'list_user_presets',
+        'save_user_preset', 'load_user_preset', 'delete_user_preset',
+        'export_user_presets', 'import_user_presets'
+      ].forEach((cb) => {
+        sketchupBridge[cb] = (...args) => { rubyCalls.push({ cb, args }); };
+      });
+
+      const windowObj = { sketchup: sketchupBridge };
+      const documentObj = {
+        getElementById(id) { return elementsById.get(id) || null; },
+        createElement(tag) { return makeElement(tag, ''); },
+        createElementNS(_ns, tag) { return makeElement(tag, ''); },
+        createTextNode(txt) { return { textContent: String(txt) }; },
+        addEventListener(type, fn) {
+          if (!docListeners.has(type)) { docListeners.set(type, []); }
+          docListeners.get(type).push(fn);
+        }
+      };
+
+      const context = {
+        window: windowObj,
+        document: documentObj,
+        console,
+        Number, Math, JSON, Array, Object, String, Boolean, Error, Map, Set,
+        Infinity, NaN, parseFloat, parseInt, isNaN, isFinite
+      };
+      vm.runInNewContext(scriptMatch[1], context);
+      (docListeners.get('DOMContentLoaded') || []).forEach((fn) => fn({}));
+
+      const ui = windowObj.ProfileAssemblyUI;
+      assert(ui, 'ProfileAssemblyUI must be registered');
+      ui.onInit({
+        defaults: {
+          profile_name: 'Rect 100x200', preset: 'rect', width_mm: 100, height_mm: 200,
+          thickness_mm: 10, anchor: 'bottom_center', offset_x_mm: 0, offset_y_mm: 0,
+          rotation_deg: 0, mirror_x: false, material_name: '', tag_name: '',
+          soften_angle_deg: 20, cap_ends: true
+        },
+        selection: { valid: true, message: 'Ready', selected_assembly: null, available_definitions: [] },
+        assembly_presets: {},
+        assembly_defaults: null,
+        user_presets: {
+          profile: [],
+          assembly: [{ id: 'existing-asm', name: 'Existing Asm', kind: 'assembly' }]
+        }
+      });
+
+      const el = (id) => elementsById.get(id);
+      const lastCall = (cb) => rubyCalls.filter((c) => c.cb === cb).slice(-1)[0];
+
+      // M1 + activeFacePickSeq gating
+      el('pickFaceBtn').click();
+      const pickCall = lastCall('pick_face_profile');
+      assert.strictEqual(pickCall.args.length, 2);
+      const pickReqId = pickCall.args[1];
+      assert.strictEqual(el('pickFaceBtn').disabled, true);
+      assert.strictEqual(el('buildBtn').disabled, true);
+
+      const pickedPts = [[0, 0], [80, 0], [80, 10], [20, 10], [20, 50], [0, 50]];
+      ui.onFaceProfilePicked({ ok: true, request_id: pickReqId + 10, points_mm: [[0,0],[9,0],[9,9]], width_mm: 9, height_mm: 9 });
+      ui.onFaceProfilePicked({ ok: true, request_id: null, points_mm: [[0,0],[9,0],[9,9]], width_mm: 9, height_mm: 9 });
+      assert.strictEqual(el('pickFaceBtn').disabled, true);
+
+      ui.onFaceProfilePicked({
+        ok: true, request_id: pickReqId, points_mm: pickedPts,
+        width_mm: 80, height_mm: 50, vertex_count: 6, message: 'Picked 80x50'
+      });
+      assert.strictEqual(el('preset').value, 'custom');
+      assert.strictEqual(el('width_mm').value, '80');
+      assert.strictEqual(el('height_mm').value, '50');
+      assert.strictEqual(el('pickFaceBtn').disabled, false);
+
+      // Duplicate pick response must be ignored (once-consumed)
+      ui.onFaceProfilePicked({
+        ok: true, request_id: pickReqId, points_mm: [[0,0],[99,0],[99,99]], width_mm: 99, height_mm: 99
+      });
+      assert.strictEqual(el('width_mm').value, '80');
+
+      // M1 Round-trip: Save -> Reset -> Load -> Draw Path
+      el('userPresetName').value = 'Picked L 80x50';
+      el('saveUserPresetBtn').click();
+      const saveCall = lastCall('save_user_preset');
+      assert.strictEqual(saveCall.args.length, 2);
+      const savedWire = JSON.parse(saveCall.args[0]);
+      assert.strictEqual(savedWire.spec.width_mm, 80);
+      assert.strictEqual(savedWire.spec.height_mm, 50);
+      assert.deepStrictEqual(savedWire.spec.points_mm, pickedPts);
+      const saveReqId = saveCall.args[1];
+      ui.onUserPresets({
+        ok: true, action: 'save', kind: 'profile', request_id: saveReqId,
+        saved: { id: 'picked-l-80x50', name: 'Picked L 80x50', kind: 'profile' },
+        presets: {
+          profile: [{ id: 'picked-l-80x50', name: 'Picked L 80x50', kind: 'profile' }],
+          assembly: [{ id: 'existing-asm', name: 'Existing Asm', kind: 'assembly' }]
+        },
+        message: 'Saved'
+      });
+
+      el('preset').value = 'rect';
+      el('width_mm').value = '123';
+      el('height_mm').value = '234';
+      el('userPresetSelect').value = 'picked-l-80x50';
+      el('loadUserPresetBtn').click();
+      const loadCall = lastCall('load_user_preset');
+      ui.onUserPresetLoaded({
+        ok: true, kind: 'profile', request_id: loadCall.args[1],
+        preset: { id: 'picked-l-80x50', name: 'Picked L 80x50', kind: 'profile' },
+        spec: Object.assign({}, savedWire.spec), message: 'Loaded'
+      });
+      assert.strictEqual(el('preset').value, 'custom');
+      assert.strictEqual(el('width_mm').value, '80');
+      assert.strictEqual(el('height_mm').value, '50');
+
+      el('drawProfilePathBtn').click();
+      const drawCall = lastCall('start_draw_path');
+      assert.strictEqual(drawCall.args.length, 2);
+      const drawWire = JSON.parse(drawCall.args[0]);
+      const toolReqId = drawCall.args[1];
+      assert.strictEqual(drawWire.spec.width_mm, 80);
+      assert.strictEqual(drawWire.spec.height_mm, 50);
+
+      // M2: onToolStatus rejects null/stale; draw_path onBuildResult cannot unlock isBuilding
+      ui.onToolStatus({ ok: true, active: true, status: 'active', mode: 'profile', request_id: null, message: 'Null' });
+      assert.strictEqual(el('toolStatus').textContent, '');
+      ui.onToolStatus({ ok: true, active: true, status: 'active', mode: 'profile', request_id: toolReqId + 5, message: 'Stale' });
+      assert.strictEqual(el('toolStatus').textContent, '');
+      assert.strictEqual(el('drawProfilePathBtn').disabled, true);
+
+      ui.onToolStatus({ ok: true, active: true, status: 'active', mode: 'profile', request_id: toolReqId, message: 'Active' });
+      assert.strictEqual(el('toolStatus').textContent, 'Active');
+      assert.strictEqual(el('drawProfilePathBtn').disabled, false);
+
+      el('profileForm').dispatchEvent({ type: 'submit', preventDefault() {} });
+      const buildCall = lastCall('build_profile');
+      const buildWire = JSON.parse(buildCall.args[0]);
+      assert.strictEqual(buildWire.width_mm, 80);
+      assert.strictEqual(buildWire.height_mm, 50);
+      assert.strictEqual(el('buildBtn').disabled, true);
+
+      const beforeBuildStatus = el('buildStatus').textContent;
+      ui.onBuildResult({
+        ok: true, mode: 'profile', action: 'draw_path', source: 'draw_path',
+        tool_request_id: toolReqId - 1, message: 'Stale draw'
+      });
+      assert.strictEqual(el('buildStatus').textContent, beforeBuildStatus);
+      assert.strictEqual(el('buildBtn').disabled, true);
+
+      ui.onBuildResult({
+        ok: true, mode: 'profile', action: 'draw_path', source: 'draw_path',
+        tool_request_id: null, message: 'Null draw'
+      });
+      assert.strictEqual(el('buildStatus').textContent, beforeBuildStatus);
+      assert.strictEqual(el('buildBtn').disabled, true);
+
+      ui.onBuildResult({
+        ok: true, mode: 'profile', action: 'draw_path', source: 'draw_path',
+        tool_request_id: toolReqId, message: 'Active draw done'
+      });
+      assert.strictEqual(el('buildStatus').textContent, 'Active draw done');
+      assert.strictEqual(el('buildBtn').disabled, true, 'draw_path must never clear isBuilding');
+
+      ui.onBuildResult({ ok: true, mode: 'profile', action: 'build', message: 'Built profile' });
+      assert.strictEqual(el('buildStatus').textContent, 'Built profile');
+      assert.strictEqual(el('buildBtn').disabled, false);
+
+      // M2: Esc cancel keeps PathDrawTool active for next path with same toolReqId
+      ui.onToolStatus({
+        ok: true, active: false, status: 'cancelled', reason: 'escape',
+        mode: 'profile', request_id: toolReqId, message: 'Draw Path Tool cancelled (escape).'
+      });
+      assert.strictEqual(el('toolStatus').textContent, 'Draw Path Tool cancelled (escape).');
+      assert.strictEqual(el('toolStatus').classList.contains('err'), false);
+
+      ui.onToolStatus({
+        ok: true, active: true, status: 'completed', mode: 'profile',
+        request_id: toolReqId, group_name: 'Post-Esc Group',
+        message: 'Draw Path Tool finished (Post-Esc Group).'
+      });
+      assert.strictEqual(el('toolStatus').textContent, 'Draw Path Tool finished (Post-Esc Group).');
+
+      ui.onBuildResult({
+        ok: true, mode: 'profile', action: 'draw_path', source: 'draw_path',
+        tool_request_id: toolReqId, message: 'Built Post-Esc Profile'
+      });
+      assert.strictEqual(el('buildStatus').textContent, 'Built Post-Esc Profile');
+
+      // Starting a new Draw Path session supersedes session #1
+      el('drawProfilePathBtn').click();
+      const drawCall2 = lastCall('start_draw_path');
+      const toolReqId2 = drawCall2.args[1];
+      assert(toolReqId2 > toolReqId);
+      ui.onToolStatus({
+        ok: true, active: true, status: 'active', mode: 'profile',
+        request_id: toolReqId2, message: 'Session 2 Active'
+      });
+      assert.strictEqual(el('toolStatus').textContent, 'Session 2 Active');
+      ui.onToolStatus({
+        ok: true, active: true, status: 'completed', mode: 'profile',
+        request_id: toolReqId, message: 'Stale Session 1 Status'
+      });
+      ui.onBuildResult({
+        ok: true, mode: 'profile', action: 'draw_path', source: 'draw_path',
+        tool_request_id: toolReqId, message: 'Stale Session 1 Build'
+      });
+      assert.strictEqual(el('toolStatus').textContent, 'Session 2 Active');
+      assert.strictEqual(el('buildStatus').textContent, 'Built Post-Esc Profile');
+
+      // M3: refresh_warning shows warn badge and preserves existing assembly presets when assembly list is null
+      el('saveUserPresetBtn').click();
+      const warnSaveCall = lastCall('save_user_preset');
+      ui.onUserPresets({
+        ok: true, action: 'save', kind: 'profile', request_id: warnSaveCall.args[1],
+        saved: { id: 'p2', name: 'P2', kind: 'profile' },
+        presets: { profile: [{ id: 'p2', name: 'P2', kind: 'profile' }], assembly: null },
+        refresh_warning: 'Assembly dir unreadable',
+        message: 'Saved profile preset "P2". (Assembly dir unreadable)'
+      });
+      assert.strictEqual(el('libraryStatus').classList.contains('err'), false);
+      assert(el('libraryStatus').textContent.includes('Assembly dir unreadable'));
+      el('tabAssembly').click();
+      assert(el('userPresetSelect').children.some((opt) => opt.value === 'existing-asm'));
+      el('tabSingleProfile').click();
+
+      // M4: lone surrogate JSON sends separate 2nd request_id arg and recovers lock on echoed error
+      el('userPresetName').value = 'Bad\uD800Name';
+      el('saveUserPresetBtn').click();
+      const surCall = lastCall('save_user_preset');
+      assert.strictEqual(surCall.args.length, 2);
+      const surReqId = surCall.args[1];
+      assert.strictEqual(el('saveUserPresetBtn').disabled, true);
+      ui.onUserPresets({
+        ok: false, action: 'save', kind: 'profile', request_id: surReqId,
+        presets: { profile: [{ id: 'p2', name: 'P2', kind: 'profile' }], assembly: [] },
+        message: 'incomplete surrogate pair'
+      });
+      assert.strictEqual(el('saveUserPresetBtn').disabled, false);
+      assert.strictEqual(el('libraryStatus').classList.contains('err'), true);
+
+      // N1 & N2: ungated import_refresh and stale/null/duplicate onLibraryActionResult are rejected immediately
+      ui.onUserPresets({
+        action: 'import_refresh', request_id: null,
+        presets: { profile: [{ id: 'rogue', name: 'Rogue', kind: 'profile' }], assembly: [] }
+      });
+      assert.strictEqual(el('userPresetSelect').children.some((opt) => opt.value === 'rogue'), false);
+
+      el('importPresetsBtn').click();
+      const impCall = lastCall('import_user_presets');
+      const impReqId = impCall.args[1];
+      assert.strictEqual(el('importPresetsBtn').disabled, true);
+      const beforeLibStatus = el('libraryStatus').textContent;
+
+      ui.onLibraryActionResult({
+        ok: true, action: 'import', cancelled: false, request_id: impReqId - 1,
+        presets: { profile: [{ id: 'stale-imp', name: 'Stale Imp', kind: 'profile' }], assembly: [] },
+        message: 'Stale import'
+      });
+      assert.strictEqual(el('importPresetsBtn').disabled, true);
+      assert.strictEqual(el('libraryStatus').textContent, beforeLibStatus);
+      assert.strictEqual(el('userPresetSelect').children.some((opt) => opt.value === 'stale-imp'), false);
+
+      ui.onLibraryActionResult({
+        ok: true, action: 'import', cancelled: false, request_id: null,
+        presets: { profile: [{ id: 'null-imp', name: 'Null Imp', kind: 'profile' }], assembly: [] },
+        message: 'Null import'
+      });
+      assert.strictEqual(el('importPresetsBtn').disabled, true);
+      assert.strictEqual(el('libraryStatus').textContent, beforeLibStatus);
+      assert.strictEqual(el('userPresetSelect').children.some((opt) => opt.value === 'null-imp'), false);
+
+      ui.onLibraryActionResult({
+        ok: true, action: 'import', cancelled: false, request_id: impReqId,
+        summary: { imported: 1, skipped: 0, overwritten: 0, renamed: 0, errors: [] },
+        presets: { profile: [{ id: 'imported-1', name: 'Imported 1', kind: 'profile' }], assembly: [] },
+        message: 'Imported 1.'
+      });
+      assert(el('userPresetSelect').children.some((opt) => opt.value === 'imported-1'));
+      assert.strictEqual(el('libraryStatus').textContent, 'Imported 1.');
+      assert.strictEqual(el('importPresetsBtn').disabled, false);
+
+      ui.onLibraryActionResult({
+        ok: true, action: 'import', cancelled: false, request_id: impReqId,
+        presets: { profile: [{ id: 'dup-imp', name: 'Dup Imp', kind: 'profile' }], assembly: [] },
+        message: 'Duplicate import'
+      });
+      assert.strictEqual(el('libraryStatus').textContent, 'Imported 1.');
+      assert.strictEqual(el('userPresetSelect').children.some((opt) => opt.value === 'dup-imp'), false);
+    JS
+
+    stdout, stderr, status = Open3.capture3('node', '-e', harness_js, html_path)
+    assert status.success?, "Node JS behavior test failed:\nSTDOUT: #{stdout}\nSTDERR: #{stderr}"
   end
 end
