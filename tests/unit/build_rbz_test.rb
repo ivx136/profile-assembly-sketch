@@ -162,7 +162,10 @@ class BuildRbzTest < Minitest::Test
       'Sketchup.require "dev_profile_assembly/core/builder.rb"',
       'Sketchup.require %q(dev_profile_assembly/core/builder.rb)',
       '::Sketchup.require %q(dev_profile_assembly/core/builder.rb)',
-      'Sketchup.require "dev_profile_assembly/#{name}.rb"'
+      'Sketchup.require "dev_profile_assembly/#{name}.rb"',
+      '(::Sketchup).require %q(dev_profile_assembly/foo.rb)',
+      'Sketchup.require(("dev_profile_assembly/#{name}.rb"))',
+      '((Sketchup)).require(((%q(dev_profile_assembly/foo.rb))))'
     ]
 
     require_statements.each_with_index do |statement, index|
@@ -179,7 +182,7 @@ class BuildRbzTest < Minitest::Test
         RUBY
       end
 
-      error = assert_raises(PreflightError) do
+      error = assert_raises(PreflightError, statement) do
         Packager.build(src_dir: src, output_dir: File.join(@tmpdir, "out-require-#{index}"))
       end
       assert_match(/Sketchup\.require/i, error.message)
@@ -384,6 +387,9 @@ class BuildRbzTest < Minitest::Test
 
   def test_preflight_rejects_separate_declarations_outside_namespace
     bad_sources = [
+      'module DevName; module ::ProfileAssembly; class Leak; end; end; end',
+      'module DevName::ProfileAssembly; class ::Leak; end; end',
+      'module DevName::ProfileAssembly; module Inner; module ::Global::Leak; end; end; end',
       <<~RUBY,
         module DevName
           module ProfileAssembly
@@ -405,7 +411,7 @@ class BuildRbzTest < Minitest::Test
       bad_file = File.join(src, 'dev_profile_assembly', 'core', 'leak.rb')
       File.write(bad_file, source)
 
-      error = assert_raises(PreflightError) do
+      error = assert_raises(PreflightError, source) do
         Packager.build(src_dir: src, output_dir: File.join(@tmpdir, "out-leak-#{index}"))
       end
       assert_match(/DevName::ProfileAssembly/, error.message)

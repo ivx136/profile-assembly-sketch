@@ -541,6 +541,13 @@ module DevName
           end
 
           def validate_namespace_module!(stmt, entry)
+            each_sexp_node(stmt[2]) do |node|
+              next unless %i[module class].include?(node[0]) && absolute_constant?(node[1])
+
+              raise PreflightError,
+                    "#{entry[:name]} has an absolute declaration inside module DevName::ProfileAssembly"
+            end
+
             const_name = constant_name(stmt[1])
             if const_name == 'DevName'
               nested_profile = false
@@ -641,6 +648,14 @@ module DevName
             stmt.is_a?(Array) && stmt[0] == :void_stmt
           end
 
+          def absolute_constant?(node)
+            node = unwrap_parens(node)
+            return false unless node.is_a?(Array)
+            return absolute_constant?(node[1]) if %i[const_path_ref const_path_field].include?(node[0])
+
+            %i[top_const_ref top_const_field].include?(node[0])
+          end
+
           def constant_name(node)
             return nil unless node.is_a?(Array)
 
@@ -718,7 +733,16 @@ module DevName
             { receiver: receiver_label(receiver_node), name: name, args: args }
           end
 
+          def unwrap_parens(node)
+            # A parenthesized expression has the value of its last statement.
+            while node.is_a?(Array) && node[0] == :paren
+              node = normalize_statements(node[1]).last
+            end
+            node
+          end
+
           def receiver_label(node)
+            node = unwrap_parens(node)
             return nil unless node.is_a?(Array)
 
             case node[0]
@@ -765,6 +789,7 @@ module DevName
           end
 
           def string_literal_ends_with_rb?(node)
+            node = unwrap_parens(node)
             return false unless node.is_a?(Array) && node[0] == :string_literal
 
             content = node[1]
