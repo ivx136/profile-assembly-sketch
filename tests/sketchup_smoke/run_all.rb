@@ -6,6 +6,7 @@
 
 require 'json'
 require 'rexml/document'
+require 'tmpdir'
 
 module DevName
   module ProfileAssembly
@@ -26,8 +27,11 @@ module DevName
           'core/geometry/path_sampler.rb',
           'core/geometry/component_placer.rb',
           'core/geometry/span_builder.rb',
+          'core/geometry/face_profile_extractor.rb',
+          'core/library/preset_store.rb',
           'core/builder.rb',
           'core/assembly_builder.rb',
+          'ui/tools/path_draw_tool.rb',
           'ui/dialog_controller.rb',
           'main.rb'
         ].each do |rel|
@@ -48,7 +52,8 @@ module DevName
           assembly_schema: test_assembly_schema(model, initial_entities, initial_defs),
           path_sampler: test_path_sampler_and_build_into(model, initial_entities, initial_defs),
           component_and_span: test_component_placer_and_span_builder(model, initial_entities, initial_defs),
-          assembly_builder: test_assembly_builder(model, initial_entities, initial_defs)
+          assembly_builder: test_assembly_builder(model, initial_entities, initial_defs),
+          milestone3_e2e: test_milestone3_e2e(model, initial_entities, initial_defs)
         }
         results[:all_passed] = results.values.all? { |section| section[:passed] }
         results
@@ -909,6 +914,141 @@ module DevName
           rebuild_undo: rebuild_undo,
           m1_reject_undo: m1_undo,
           guards: { missing_def: missing_raised, close_vertices: close_raised, m1_rejected: m1_rejected }
+        }
+      end
+
+      def test_milestone3_e2e(model, initial_entities, initial_defs)
+        dc = DevName::ProfileAssembly::UI::DialogController
+        fpe = DevName::ProfileAssembly::Core::Geometry::FaceProfileExtractor
+        ps_cls = DevName::ProfileAssembly::Core::Library::PresetStore
+        tool_cls = DevName::ProfileAssembly::UI::Tools::PathDrawTool
+        prof_cls = DevName::ProfileAssembly::Core::Schema::ProfileSpec
+        asm_cls = DevName::ProfileAssembly::Core::Schema::AssemblySpec
+
+        # 1. FaceProfileExtractor: vertical XZ L-face, tilted 3D face, holed face fail-fast
+        model.start_operation('Profile Assembly: Smoke M3 Faces', true)
+        g_faces = model.active_entities.add_group
+        ents = g_faces.entities
+        l_face = ents.add_face(
+          Geom::Point3d.new(0, 0, 14_000.mm),
+          Geom::Point3d.new(120.mm, 0, 14_000.mm),
+          Geom::Point3d.new(120.mm, 0, 14_025.mm),
+          Geom::Point3d.new(25.mm, 0, 14_025.mm),
+          Geom::Point3d.new(25.mm, 0, 14_180.mm),
+          Geom::Point3d.new(0, 0, 14_180.mm)
+        )
+        t_face = ents.add_face(
+          Geom::Point3d.new(300.mm, 0, 14_000.mm),
+          Geom::Point3d.new(400.mm, 0, 14_000.mm),
+          Geom::Point3d.new(400.mm, 100.mm, 14_100.mm),
+          Geom::Point3d.new(300.mm, 100.mm, 14_100.mm)
+        )
+        outer_f = ents.add_face(
+          Geom::Point3d.new(600.mm, 0, 14_000.mm),
+          Geom::Point3d.new(800.mm, 0, 14_000.mm),
+          Geom::Point3d.new(800.mm, 200.mm, 14_000.mm),
+          Geom::Point3d.new(600.mm, 200.mm, 14_000.mm)
+        )
+        inner_f = ents.add_face(
+          Geom::Point3d.new(650.mm, 50.mm, 14_000.mm),
+          Geom::Point3d.new(750.mm, 50.mm, 14_000.mm),
+          Geom::Point3d.new(750.mm, 150.mm, 14_000.mm),
+          Geom::Point3d.new(650.mm, 150.mm, 14_000.mm)
+        )
+        inner_f.erase!
+        model.commit_operation
+
+        ext_l = fpe.extract(l_face)
+        raise "M3 L-face bounds mismatch: #{ext_l}" unless (ext_l[:width_mm] - 120.0).abs < 0.1 && (ext_l[:height_mm] - 180.0).abs < 0.1
+        ext_t = fpe.extract(t_face)
+        raise "M3 tilted face bounds mismatch: #{ext_t}" unless (ext_t[:width_mm] - 100.0).abs < 0.1 && (ext_t[:height_mm] - Math.sqrt(20_000.0)).abs < 0.2
+
+        holed_rejected = false
+        begin
+          fpe.extract(outer_f)
+        rescue DevName::ProfileAssembly::Core::Geometry::FaceExtractionError
+          holed_rejected = true
+        end
+        raise 'M3 holed face was not rejected' unless holed_rejected
+
+        Sketchup.undo
+        raise 'M3 faces undo failed' unless model.entities.size == initial_entities && model.definitions.size == initial_defs
+
+        # 2. PresetStore + DialogController round-trip in isolated Dir.mktmpdir
+        orig_store = dc.preset_store
+        lib_ok = false
+        Dir.mktmpdir('pa_m3_smoke') do |dir|
+          store = ps_cls.new(base_dir: dir)
+          dc.preset_store = store
+          custom_prof = prof_cls.new(
+            profile_name: 'M3 Smoke L',
+            preset: 'custom',
+            points_mm: ext_l[:points_mm],
+            width_mm: ext_l[:width_mm],
+            height_mm: ext_l[:height_mm]
+          )
+          saved_p = store.save('profile', 'M3 Smoke L', custom_prof)
+          saved_a = store.save('assembly', 'M3 Smoke Railing', asm_cls.preset('simple_railing'))
+          init_p = dc.send(:initial_payload)
+          raise 'M3 initial_payload missing user_presets' unless init_p[:user_presets][:profile].size == 1 && init_p[:user_presets][:assembly].size == 1
+
+          bundle = File.join(dir, 'smoke_bundle.json')
+          store.export_bundle(bundle)
+          imp = store.import_bundle(bundle, on_conflict: 'rename')
+          raise "M3 import rename failed: #{imp}" unless imp[:renamed] == 2 && imp[:errors].empty?
+          lib_ok = store.delete('profile', saved_p[:id]) && store.delete('assembly', saved_a[:id])
+        ensure
+          dc.preset_store = orig_store
+        end
+        raise 'M3 PresetStore smoke failed' unless lib_ok
+
+        # 3. PathDrawTool open profile & closed assembly commit + 1x undo
+        prof_results = []
+        prof_spec = prof_cls.new(
+          profile_name: 'M3 Tool Sweep',
+          preset: 'custom',
+          points_mm: ext_l[:points_mm],
+          width_mm: ext_l[:width_mm],
+          height_mm: ext_l[:height_mm]
+        )
+        tool_p = tool_cls.new(mode: :profile, spec: prof_spec, on_complete: ->(res) { prof_results << res })
+        raise 'PathDrawTool enableVCB? must be true' unless tool_p.enableVCB?
+
+        model.select_tool(tool_p)
+        tool_p.instance_variable_set(:@points, [
+          Geom::Point3d.new(0, 0, 15_000.mm),
+          Geom::Point3d.new(1500.mm, 0, 15_000.mm),
+          Geom::Point3d.new(1500.mm, 1200.mm, 15_000.mm)
+        ])
+        raise 'PathDrawTool getExtents empty' if tool_p.getExtents.empty?
+
+        tool_p.onReturn(model.active_view)
+        model.select_tool(nil)
+        raise 'PathDrawTool profile commit failed' unless prof_results.size == 1 && prof_results[0][:group].valid? && prof_results[0][:group].manifold?
+
+        prof_undo = verify_undo!(model, prof_results[0][:group], initial_entities, initial_defs, 'M3 PathDrawTool profile')
+
+        asm_results = []
+        tool_a = tool_cls.new(mode: :assembly, spec: asm_cls.preset('simple_railing'), on_complete: ->(res) { asm_results << res })
+        model.select_tool(tool_a)
+        tool_a.instance_variable_set(:@points, [
+          Geom::Point3d.new(0, 0, 15_000.mm),
+          Geom::Point3d.new(2000.mm, 0, 15_000.mm),
+          Geom::Point3d.new(2000.mm, 1500.mm, 15_000.mm),
+          Geom::Point3d.new(0, 1500.mm, 15_000.mm)
+        ])
+        tool_a.send(:place, model.active_view, Geom::Point3d.new(0, 0, 15_000.mm))
+        model.select_tool(nil)
+        raise 'PathDrawTool assembly closed commit failed' unless asm_results.size == 1 && asm_results[0][:group].valid?
+
+        asm_undo = verify_undo!(model, asm_results[0][:group], initial_entities, initial_defs, 'M3 PathDrawTool assembly')
+
+        {
+          passed: true,
+          face_extractor: { l_face_mm: [ext_l[:width_mm], ext_l[:height_mm]], tilted_mm: [ext_t[:width_mm], ext_t[:height_mm]], holed_rejected: holed_rejected },
+          preset_store_ok: lib_ok,
+          profile_tool_undo: prof_undo,
+          assembly_tool_undo: asm_undo
         }
       end
     end

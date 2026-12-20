@@ -1,6 +1,6 @@
 ---
 name: team-orchestrator
-description: Orkestrasi live native T3 Code (`t3-code` MCP) untuk plugin SketchUp Profile Assembly antara Agy (`antigravity` di `main` & SketchUp MCP), Codex (`codex` / `gpt-6.3-astra` di worktree untuk 3D & QA Review), dan Pi (`pi` / `kenari/deepseek-v4-1-flash-1214` `thinking: max` di worktree untuk Builder, Unit Test & Revisi).
+description: Orkestrasi live native T3 Code (`t3-code` MCP) untuk plugin SketchUp Profile Assembly antara Agy (`antigravity` di `main` & SketchUp MCP), Codex (`codex_2` / `gpt-6.3-astra` di worktree untuk 3D & QA Review), dan Pi (`pi` / `kenari/deepseek-v4-1-flash-1214` `thinking: max` di worktree untuk Builder, Unit Test & Revisi).
 ---
 
 # Protokol Orkestrasi Live Native T3 Code — Profile Assembly
@@ -20,7 +20,7 @@ Semua agen wajib mematuhi `AGENTS.md`, `.agents/skills/sketchup-ruby-api-guard/S
     - `workspaceStrategy: { type: "worktree", branch: "worker/<ticket>", baseRef: "main", startFromOrigin: false }`
     - `notifyOnCompletion: true`
   - Tidak boleh dijalankan secara headless via CLI maupun mengedit file `src/` (selain `main.rb`) langsung di `main`; hasil worktree wajib melalui Cross-Review Codex (`reasoningEffort: "high"`) hingga `VERDICT: APPROVED` sebelum di-merge ke `main`.
-- **Codex (`codex`, `gpt-6.3-astra`, worktree terisolasi)**:
+- **Codex (`codex_2`, `gpt-6.3-astra`, worktree terisolasi)**:
   - `[CODEX-3D]`: implementasi modul geometri 3D presisi dengan `options: { reasoningEffort: "xhigh" }`.
   - **QA / Review**: audit diff & kode dengan `options: { reasoningEffort: "high" }`.
 - **Pi (`pi`, `kenari/deepseek-v4-1-flash-1214`, worktree terisolasi)**:
@@ -72,7 +72,7 @@ Gunakan untuk eksekusi ticket independen secara paralel agar muncul live sebagai
      ```json
      {
        "target": {
-         "providerInstanceId": "codex",
+         "providerInstanceId": "codex_2",
          "model": "gpt-6.3-astra",
          "options": { "reasoningEffort": "xhigh" }
        },
@@ -87,7 +87,7 @@ Gunakan untuk eksekusi ticket independen secara paralel agar muncul live sebagai
      ```json
      {
        "target": {
-         "providerInstanceId": "codex",
+         "providerInstanceId": "codex_2",
          "model": "gpt-6.3-astra",
          "options": { "reasoningEffort": "high" }
        },

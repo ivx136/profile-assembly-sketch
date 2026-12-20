@@ -23,3 +23,6 @@
 
 8. **Target Lock `(target_entity_id, target_model_id)` & Gating Respons Asinkron pada `HtmlDialog` Bridge**:
    Pada aksi `update_assembly`, selalu wajibkan pasangan `Integer` (`target_entity_id` dan `target_model_id`) yang cocok persis di JS maupun Ruby sebelum memanggil `rebuild_group`, agar pergantian seleksi atau model tanpa Load ulang tidak menimpa grup yang salah. Selain itu, semua callback asinkron UI (`load_selected_assembly`, `load_assembly_preset`) wajib memakai monotonic `request_id` sekali pakai dan membungkus `window.sketchup[cb]` dengan `try/catch` agar respons basi/duplikat atau exception sinkron tidak merusak editor maupun mengunci tombol Build permanen.
+
+9. **Atomic Replace Aman Windows, Validasi AST `Ripper`, & Argumen `request_id` Terpisah**:
+   Jangan pernah memakai fallback `File.delete(target)` sebelum `File.rename(tmp, target)` (jika rename kedua gagal, data lama hilang); gunakan satu `File.rename` dan bersihkan temp di `ensure`. Untuk audit statis Ruby (`build_rbz.rb`), gunakan `Ripper` AST (bukan regex) agar komentar tidak false-positive, sementara bypass seperti `module ::ProfileAssembly` dan `(::Sketchup).require` tertangkap. Di bridge `HtmlDialog`, kirim `request_id` sebagai argumen terpisah dari JSON string agar error parsing JSON tetap bisa memulihkan lock UI tanpa meloloskan respons basi.
